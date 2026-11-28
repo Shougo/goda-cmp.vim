@@ -144,8 +144,12 @@ func (e *engine) Name() string { return PluginName }
 
 // ScriptVersion is the version of the Vim script (autoload/goda_cmp.vim) this
 // binary goes with (sdk.ScriptVersioner): goda.vim refuses a binary of
-// another one and says to build it again. Bump it with s:version there when
-// the Vim script and the binary no longer work together.
+// another one and says to build it again. An update builds the binary again
+// anyway (goda#outdated() of goda.vim), so bump it with s:version there only
+// when an older binary would go wrong without saying so: a request or a
+// function of the Vim script whose arguments or results changed, or a
+// function removed. A new method needs no bump: an older binary says
+// "unknown method".
 const ScriptVersion = 2
 
 func (e *engine) ScriptVersion() int { return ScriptVersion }

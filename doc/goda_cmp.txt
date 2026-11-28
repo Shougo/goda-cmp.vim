@@ -124,8 +124,9 @@ goda_cmp#build()
 		needs the network for modules not in the cache yet) and the
 		previous binary keeps running.
 		NOTE: The binary is built by itself when completion starts and
-		there is none, or it is of another version than the Vim script
-		(see "build" of |goda#register()|): not |g:goda_cmp#binary|.
+		there is none, its sources are newer (|goda#outdated()|), or
+		it is of another version than the Vim script (see "build" of
+		|goda#register()|): not |g:goda_cmp#binary|.
 
                                                            *goda_cmp#enable()*
 goda_cmp#enable()
@@ -651,8 +652,8 @@ Not part of it:
 - The plugin's methods beyond sdk.Plugin (cmptest.Wait() is the API for
   them), and what is not exported.
 - The requests between the Vim script and the binary.  ScriptVersion says
-  when they change: goda.vim refuses a binary of another version and asks
-  to build it again.
+  when they change so that an older binary would go wrong: goda.vim refuses
+  a binary of another version and asks to build it again.
 - What Item.Ref holds: the engine sets it before a UI sees the items, and a
   UI keeps it to name an item (to hand it back, or as a key), not reading
   anything in it.
