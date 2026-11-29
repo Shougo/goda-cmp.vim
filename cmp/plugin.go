@@ -381,12 +381,18 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 	return nil, nil
 }
 
+// logHide logs the error of hiding u, but not when its context was canceled:
+// a newer request took its place (it hides or shows the UI itself).
+func logHide(u UI, err error) {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("cmp: ui %s: hide: %v", u.Name(), err)
+	}
+}
+
 // gather gathers the candidates of the sources of a complete and shows them.
 func (e *engine) gather(ctx context.Context, h sdk.Host, c *Context, cfg Config, al aliases, ui UI, raw map[string]any) error {
 	hideUI := func(u UI) {
-		if err := u.Hide(ctx, h); err != nil {
-			log.Printf("cmp: ui %s: hide: %v", u.Name(), err)
-		}
+		logHide(u, u.Hide(ctx, h))
 		e.setVisible(false)
 	}
 	if b, _ := raw["hide"].(bool); b {
@@ -443,17 +449,13 @@ func (e *engine) gather(ctx context.Context, h sdk.Host, c *Context, cfg Config,
 			e.notifyItems(ctx, h, c, 0, nil, nil)
 			hideUI(u)
 			if prev != nil && prev.Name() != u.Name() {
-				if err := prev.Hide(ctx, h); err != nil {
-					log.Printf("cmp: ui %s: hide: %v", prev.Name(), err)
-				}
+				logHide(prev, prev.Hide(ctx, h))
 			}
 			return nil
 		}
 		shownItems = len(items)
 		if prev != nil && prev.Name() != u.Name() {
-			if err := prev.Hide(ctx, h); err != nil {
-				log.Printf("cmp: ui %s: hide: %v", prev.Name(), err)
-			}
+			logHide(prev, prev.Hide(ctx, h))
 		}
 		items = e.remember(c, cfg.timeout(), u, items, srcs, previews)
 		e.setLast(&lastList{c: c, col: start + 1, items: items, cfg: cfg, al: al})
@@ -878,9 +880,7 @@ func (e *engine) hideShownUI(ctx context.Context, h sdk.Host, ui UI) {
 	e.shownUI = nil
 	e.mu.Unlock()
 	if prev != nil && prev.Name() != ui.Name() {
-		if err := prev.Hide(ctx, h); err != nil {
-			log.Printf("cmp: ui %s: hide: %v", prev.Name(), err)
-		}
+		logHide(prev, prev.Hide(ctx, h))
 	}
 }
 
@@ -951,9 +951,7 @@ func (e *engine) showLast(ctx context.Context, h sdk.Host, params []any) (any, e
 	e.shownUI = ui
 	e.mu.Unlock()
 	if prev != nil && prev.Name() != ui.Name() {
-		if err := prev.Hide(ctx, h); err != nil {
-			log.Printf("cmp: ui %s: hide: %v", prev.Name(), err)
-		}
+		logHide(prev, prev.Hide(ctx, h))
 	}
 	if err := ui.Show(ctx, h, ShowRequest{Context: l.c, Col: l.col, Items: l.items, Final: true}); err != nil {
 		return nil, err
