@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -267,66 +266,139 @@ func truthy(v any) bool {
 	return false
 }
 
+// gathering is the gathering of one source of a request (slot i): what
+// gatherOne finds out before asking the source, for the steps after.
+type gathering struct {
+	r    *runner
+	i    int
+	name string
+	src  Source
+	opt  SourceOption
+	// sc is the context the source sees: its keyword pattern, and its
+	// input without replaceSourceInputPattern.
+	sc Context
+	// lengthOK is whether the completed text is long enough (or
+	// forceCompletionPattern matches).
+	lengthOK func(complete string) bool
+	// kw is where the completed text starts (the keyword, or what the
+	// source says); positioned false: the source said nothing valid (nothing
+	// to complete, but an incomplete result to retry). cacheKey and prev:
+	// its cache.
+	kw         int
+	positioned bool
+	cacheKey   string
+	prev       *prevResult
+	// sctx is the request with the timeout of the source.
+	sctx    context.Context
+	timeout time.Duration
+	// at and cut: the match of replaceSourceInputPattern taken out of the
+	// input of the source (cut 0: none).
+	at, cut int
+}
+
 func (r *runner) gatherOne(ctx context.Context, i int) {
-	e, c, cfg := r.e, r.c, r.cfg
 	name := r.slots[i].name
 	defer r.finish(i)
 	src := r.srcs[name]
 	if src == nil {
 		return // unknown, already logged
 	}
-	opt := cfg.sourceOption(name)
-	timeout := cfg.sourceTimeout(opt)
+	opt := r.cfg.sourceOption(name)
+	g := &gathering{r: r, i: i, name: name, src: src, opt: opt, sc: *r.c,
+		timeout: r.cfg.sourceTimeout(opt)}
+	if !r.enabled(ctx, name, opt) || !g.keywordPattern() || !g.lengths() {
+		return
+	}
+	g.position(ctx)
 
-	if opt.EnabledIf != "" {
-		v, err := r.h.Eval(ctx, opt.EnabledIf)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("cmp: source %s: enabledIf: %v", name, err)
-			}
-			return
+	e, c := r.e, r.c
+	g.cacheKey = r.keys[name] + "\x00" + name
+	g.prev = e.cached(g.cacheKey, c, g.kw, deref(opt.CacheTimeout, 0))
+	valid := g.positioned && g.lengthOK(c.Input[g.kw:])
+	retry := g.prev != nil && g.prev.incomplete && valid
+	if !valid && !retry {
+		if deref(opt.CacheTimeout, 0) <= 0 && g.prev != nil {
+			e.uncache(g.cacheKey)
 		}
-		if !truthy(v) {
-			return
+		return
+	}
+	gather := g.prev == nil || retry || c.Manual || (g.volatile() && c.Event != "Update")
+
+	var cancel context.CancelFunc
+	g.sctx, cancel = context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+
+	if !gather {
+		if items, ok := g.process(Gathered{Start: g.prev.start, Items: g.prev.items}); ok {
+			r.store(i, g.prev.start, items, true)
 		}
+		return
 	}
 
-	// Each source sees the context with its own keyword pattern.
-	sc := *c
-	if opt.KeywordPattern != "" {
-		re, err := e.keyword(opt.KeywordPattern)
-		if err != nil {
-			log.Printf("cmp: source %s: %v", name, err)
-			return
+	if err := e.ensureInit(g.sctx, r.h, r.keys[name], src, g.timeout); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("cmp: source %s: init: %v", name, err)
 		}
-		words, err := e.pattern(opt.KeywordPattern)
-		if err != nil {
-			log.Printf("cmp: source %s: %v", name, err)
-			return
-		}
-		sc.keyword, sc.words, sc.pattern = re, words, opt.KeywordPattern
+		return
 	}
-	pattern := func(what, p string) *regexp.Regexp {
-		if p == "" {
-			return nil
-		}
-		re, err := e.pattern(p)
-		if err != nil {
-			log.Printf("cmp: source %s: %s: %v", name, what, err)
-		}
-		return re
+	g.replaceInput()
+	if ss, ok := src.(StreamSource); ok {
+		g.gatherStream(ctx, ss)
+	} else {
+		g.gather(ctx)
 	}
+}
 
-	// The completed lengths, unless forceCompletionPattern matches (ddc.vim's
-	// rule). The word before the cursor decides whether the source is asked
-	// at all; what the source answers is checked again below, against its
-	// own start.
+// enabled is whether the enabledIf of the source is true (no enabledIf:
+// true).
+func (r *runner) enabled(ctx context.Context, name string, opt SourceOption) bool {
+	if opt.EnabledIf == "" {
+		return true
+	}
+	v, err := r.h.Eval(ctx, opt.EnabledIf)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("cmp: source %s: enabledIf: %v", name, err)
+		}
+		return false
+	}
+	return truthy(v)
+}
+
+// keywordPattern gives the source its own keyword pattern, if any: false
+// when the pattern is wrong.
+func (g *gathering) keywordPattern() bool {
+	p := g.opt.KeywordPattern
+	if p == "" {
+		return true
+	}
+	re, err := g.r.e.keyword(p)
+	if err != nil {
+		log.Printf("cmp: source %s: %v", g.name, err)
+		return false
+	}
+	words, err := g.r.e.pattern(p)
+	if err != nil {
+		log.Printf("cmp: source %s: %v", g.name, err)
+		return false
+	}
+	g.sc.keyword, g.sc.words, g.sc.pattern = re, words, p
+	return true
+}
+
+// lengths sets lengthOK: the completed lengths, unless
+// forceCompletionPattern matches (ddc.vim's rule). The word before the
+// cursor decides whether the source is asked at all; what the source
+// answers is checked again (process), against its own start. False when
+// the pattern is wrong.
+func (g *gathering) lengths() bool {
+	opt, c := g.opt, g.r.c
 	force := false
 	if opt.ForceCompletionPattern != "" {
-		re, err := e.keyword(opt.ForceCompletionPattern)
+		re, err := g.r.e.keyword(opt.ForceCompletionPattern)
 		if err != nil {
-			log.Printf("cmp: source %s: %v", name, err)
-			return
+			log.Printf("cmp: source %s: %v", g.name, err)
+			return false
 		}
 		force = re.MatchString(c.Input)
 	}
@@ -334,152 +406,163 @@ func (r *runner) gatherOne(ctx context.Context, i int) {
 	if c.Manual {
 		minLen, maxLen = deref(opt.MinManualCompleteLength, 0), deref(opt.MaxManualCompleteLength, 80)
 	}
-	lengthOK := func(complete string) bool {
+	g.lengthOK = func(complete string) bool {
 		n := utf8.RuneCountInString(complete)
 		return force || (n >= minLen && (maxLen <= 0 || n <= maxLen))
 	}
+	return true
+}
 
-	// Where the completed text starts: the keyword, or what the source
-	// says (CompletePositioner); -1 there is nothing to complete.
-	kw, positioned := sc.KeywordStart(), true
-	if cp, ok := src.(CompletePositioner); ok {
-		pos, err := sdk.Guard(ctx, func() (int, error) { return cp.CompletePosition(ctx, r.h, &sc), nil })
-		if err != nil || pos < 0 || pos > len(c.Input) {
-			if err != nil && ctx.Err() == nil {
-				log.Printf("cmp: source %s: completePosition: %v", name, err)
+// position sets kw: where the completed text starts, the keyword or what
+// the source says (CompletePositioner); positioned false when the source
+// says nothing valid (kw the keyword then).
+func (g *gathering) position(ctx context.Context) {
+	g.kw, g.positioned = g.sc.KeywordStart(), true
+	cp, ok := g.src.(CompletePositioner)
+	if !ok {
+		return
+	}
+	pos, err := sdk.Guard(ctx, func() (int, error) { return cp.CompletePosition(ctx, g.r.h, &g.sc), nil })
+	if err != nil || pos < 0 || pos > len(g.r.c.Input) {
+		if err != nil && ctx.Err() == nil {
+			log.Printf("cmp: source %s: completePosition: %v", g.name, err)
+		}
+		g.positioned = false
+		return
+	}
+	g.kw = pos
+}
+
+// volatile is whether the source is volatile for this input
+// (isVolatile, and volatilePattern if any).
+func (g *gathering) volatile() bool {
+	volatile := deref(g.opt.IsVolatile, false)
+	if volatile && g.opt.VolatilePattern != "" {
+		re, err := g.r.e.keyword(g.opt.VolatilePattern)
+		if err != nil {
+			log.Printf("cmp: source %s: volatilePattern: %v", g.name, err)
+		}
+		volatile = re != nil && re.MatchString(g.r.c.Input)
+	}
+	return volatile
+}
+
+// replaceInput applies replaceSourceInputPattern: the source sees the
+// input without the first match; mapStart maps its start back.
+func (g *gathering) replaceInput() {
+	p := g.opt.ReplaceSourceInputPattern
+	if p == "" {
+		return
+	}
+	re, err := g.r.e.pattern(p)
+	if err != nil {
+		log.Printf("cmp: source %s: replaceSourceInputPattern: %v", g.name, err)
+	}
+	if re == nil {
+		return
+	}
+	if loc := re.FindStringIndex(g.sc.Input); loc != nil && loc[1] > loc[0] {
+		g.at, g.cut = loc[0], loc[1]-loc[0]
+		g.sc.Input = g.sc.Input[:loc[0]] + g.sc.Input[loc[1]:]
+	}
+}
+
+// mapStart is the start of what the source gathered in the real input.
+func (g *gathering) mapStart(gd Gathered) Gathered {
+	if g.cut > 0 && gd.Start > g.at {
+		gd.Start += g.cut
+	}
+	return gd
+}
+
+// remember caches what the source gathered.
+func (g *gathering) remember(gd Gathered) {
+	c := g.r.c
+	g.r.e.cache(g.cacheKey, &prevResult{
+		bufnr: c.Bufnr, lnum: c.Lnum, mode: c.Mode + c.CmdType, kwStart: g.kw,
+		start: gd.Start, prefix: c.Input[:min(gd.Start, len(c.Input))],
+		items: slices.Clone(gd.Items), incomplete: gd.Incomplete, at: time.Now(),
+	})
+}
+
+// process turns what the source returned into the items of its slot: ok
+// false when there is nothing to store.
+func (g *gathering) process(gd Gathered) ([]Item, bool) {
+	c := g.r.c
+	if gd.Start < 0 || gd.Start > len(c.Input) {
+		log.Printf("cmp: source %s: start %d is outside the input", g.name, gd.Start)
+		return nil, false
+	}
+	complete := c.Input[gd.Start:]
+	if !g.lengthOK(complete) {
+		return nil, true
+	}
+	items, err := g.r.filterItems(g.sctx, g.name, g.opt, complete, gd.Items, g.timeout)
+	if err != nil {
+		log.Printf("cmp: source %s: %v", g.name, err)
+		return nil, false
+	}
+	return items, true
+}
+
+// hideAfter is the hideTimeout of the source.
+func (g *gathering) hideAfter() time.Duration {
+	return time.Duration(deref(g.opt.HideTimeout, 200)) * time.Millisecond
+}
+
+// gatherStream gathers from a StreamSource: what it emits is stored as it
+// comes, and the last cached.
+func (g *gathering) gatherStream(ctx context.Context, ss StreamSource) {
+	r := g.r
+	var timer *time.Timer
+	if hideAfter := g.hideAfter(); hideAfter > 0 {
+		timer = time.AfterFunc(hideAfter, r.hideStale)
+		defer timer.Stop()
+	}
+	var last Gathered
+	got := false
+	_, err := sdk.Guard(g.sctx, func() (struct{}, error) {
+		return struct{}{}, ss.GatherStream(g.sctx, r.h, &g.sc, func(gd Gathered) error {
+			if err := g.sctx.Err(); err != nil {
+				return err
 			}
-			positioned = false
-		} else {
-			kw = pos
-		}
-	}
-	cacheKey := r.keys[name] + "\x00" + name
-	prev := e.cached(cacheKey, c, kw, deref(opt.CacheTimeout, 0))
-	valid := positioned && lengthOK(c.Input[kw:])
-	retry := prev != nil && prev.incomplete && valid
-	if !valid && !retry {
-		if deref(opt.CacheTimeout, 0) <= 0 && prev != nil {
-			e.uncache(cacheKey)
-		}
-		return
-	}
-	volatile := deref(opt.IsVolatile, false)
-	if volatile && opt.VolatilePattern != "" {
-		re, err := e.keyword(opt.VolatilePattern)
-		if err != nil {
-			log.Printf("cmp: source %s: volatilePattern: %v", name, err)
-		}
-		volatile = re != nil && re.MatchString(c.Input)
-	}
-	gather := prev == nil || retry || c.Manual || (volatile && c.Event != "Update")
-
-	sctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	// process turns what the source returned into this source's slot.
-	process := func(g Gathered) ([]Item, bool) {
-		if g.Start < 0 || g.Start > len(c.Input) {
-			log.Printf("cmp: source %s: start %d is outside the input", name, g.Start)
-			return nil, false
-		}
-		complete := c.Input[g.Start:]
-		if !lengthOK(complete) {
-			return nil, true
-		}
-		items, err := r.filterItems(sctx, name, opt, complete, g.Items, timeout)
-		if err != nil {
-			log.Printf("cmp: source %s: %v", name, err)
-			return nil, false
-		}
-		return items, true
-	}
-
-	if !gather {
-		items, ok := process(Gathered{Start: prev.start, Items: prev.items})
-		if ok {
-			r.store(i, prev.start, items, true)
-		}
-		return
-	}
-
-	if err := e.ensureInit(sctx, r.h, r.keys[name], src, timeout); err != nil {
+			if timer != nil {
+				timer.Stop()
+			}
+			gd = g.mapStart(gd)
+			last, got = gd, true
+			if items, ok := g.process(gd); ok {
+				r.store(g.i, gd.Start, items, false)
+			}
+			return nil
+		})
+	})
+	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("cmp: source %s: init: %v", name, err)
+			log.Printf("cmp: source %s: %v", g.name, err)
 		}
-		return
+		return // what was emitted stays
 	}
+	if got && ctx.Err() == nil {
+		g.remember(last)
+	}
+}
 
-	// replaceSourceInputPattern: the source sees the input without the first
-	// match; its start is mapped back to the real input.
-	at, cut := 0, 0
-	if re := pattern("replaceSourceInputPattern", opt.ReplaceSourceInputPattern); re != nil {
-		if loc := re.FindStringIndex(sc.Input); loc != nil && loc[1] > loc[0] {
-			at, cut = loc[0], loc[1]-loc[0]
-			sc.Input = sc.Input[:loc[0]] + sc.Input[loc[1]:]
-		}
-	}
-	mapStart := func(g Gathered) Gathered {
-		if cut > 0 && g.Start > at {
-			g.Start += cut
-		}
-		return g
-	}
-	remember := func(g Gathered) {
-		e.cache(cacheKey, &prevResult{
-			bufnr: c.Bufnr, lnum: c.Lnum, mode: c.Mode + c.CmdType, kwStart: kw,
-			start: g.Start, prefix: c.Input[:min(g.Start, len(c.Input))],
-			items: slices.Clone(g.Items), incomplete: g.Incomplete, at: time.Now(),
-		})
-	}
-	hideAfter := time.Duration(deref(opt.HideTimeout, 200)) * time.Millisecond
-
-	if ss, ok := src.(StreamSource); ok {
-		var timer *time.Timer
-		if hideAfter > 0 {
-			timer = time.AfterFunc(hideAfter, r.hideStale)
-			defer timer.Stop()
-		}
-		var last Gathered
-		got := false
-		_, err := sdk.Guard(sctx, func() (struct{}, error) {
-			return struct{}{}, ss.GatherStream(sctx, r.h, &sc, func(g Gathered) error {
-				if err := sctx.Err(); err != nil {
-					return err
-				}
-				if timer != nil {
-					timer.Stop()
-				}
-				g = mapStart(g)
-				last, got = g, true
-				if items, ok := process(g); ok {
-					r.store(i, g.Start, items, false)
-				}
-				return nil
-			})
-		})
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("cmp: source %s: %v", name, err)
-			}
-			return // what was emitted stays
-		}
-		if got && ctx.Err() == nil {
-			remember(last)
-		}
-		return
-	}
-
+// gather gathers from a Source: left out of the request when it does not
+// answer within hideTimeout.
+func (g *gathering) gather(ctx context.Context) {
+	r := g.r
 	type result struct {
 		g   Gathered
 		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		g, err := sdk.Guard(sctx, func() (Gathered, error) { return src.Gather(sctx, r.h, &sc) })
-		ch <- result{g, err}
+		gd, err := sdk.Guard(g.sctx, func() (Gathered, error) { return g.src.Gather(g.sctx, r.h, &g.sc) })
+		ch <- result{gd, err}
 	}()
 	var res result
-	if hideAfter > 0 {
+	if hideAfter := g.hideAfter(); hideAfter > 0 {
 		t := time.NewTimer(hideAfter)
 		select {
 		case res = <-ch:
@@ -489,7 +572,7 @@ func (r *runner) gatherOne(ctx context.Context, i int) {
 			// request, as in ddc.vim.
 			r.hideStale()
 			if ctx.Err() == nil {
-				log.Printf("cmp: source %s: no answer within hideTimeout (%v)", name, hideAfter)
+				log.Printf("cmp: source %s: no answer within hideTimeout (%v)", g.name, hideAfter)
 			}
 			return
 		}
@@ -498,16 +581,16 @@ func (r *runner) gatherOne(ctx context.Context, i int) {
 	}
 	if res.err != nil {
 		if ctx.Err() == nil { // a superseded request is not worth a log line
-			log.Printf("cmp: source %s: %v", name, res.err)
+			log.Printf("cmp: source %s: %v", g.name, res.err)
 		}
 		return
 	}
-	g := mapStart(res.g)
+	gd := g.mapStart(res.g)
 	if ctx.Err() == nil {
-		remember(g)
+		g.remember(gd)
 	}
-	if items, ok := process(g); ok {
-		r.store(i, g.Start, items, true)
+	if items, ok := g.process(gd); ok {
+		r.store(g.i, gd.Start, items, true)
 	}
 }
 
