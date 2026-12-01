@@ -2,6 +2,7 @@ package cmp_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -347,6 +348,42 @@ func TestDynamicFiltersAndConfig(t *testing.T) {
 	}
 	if !reflect.DeepEqual(seen, []string{"a:b", "b:b"}) {
 		t.Errorf("dynamicFilters saw %q", seen)
+	}
+}
+
+// dynamicFilters failing: logged, and the filters of the options used.
+// Returning only some kinds of filters: the others are those of the options.
+func TestDynamicFiltersFallback(t *testing.T) {
+	b := newBuilder()
+	b.AddSource(fakeSource{name: "a", items: []string{"beta", "bb", "alpha"}})
+	b.AddFilter(cmptest.NewHead())
+	b.AddFilter(lengthSorter{})
+	var fail bool
+	b.PatchGlobal(cmp.Config{
+		Sources: []string{"a"},
+		SourceOptions: map[string]cmp.SourceOption{"_": {
+			MinAutoCompleteLength: new(0),
+			Matchers:              []string{"head"},
+			DynamicFilters: func(context.Context, sdk.Host, cmp.DynamicFiltersArgs) (cmp.Filters, error) {
+				if fail {
+					return cmp.Filters{}, errors.New("boom")
+				}
+				return cmp.Filters{Sorters: []string{"length"}}, nil
+			},
+		}},
+	})
+	h := uiHost()
+	complete(t, b, h, ctxMap(1, "b", ""))
+	if _, w := shown(t, h); !reflect.DeepEqual(w, []string{"bb", "beta"}) {
+		t.Errorf("sorters only: words = %q, want the matchers of the options and the sorters given", w)
+	}
+	fail = true
+	logs := logged(t, func() { complete(t, b, h, ctxMap(1, "b", "")) })
+	if _, w := shown(t, h); !reflect.DeepEqual(w, []string{"beta", "bb"}) {
+		t.Errorf("failing: words = %q, want the filters of the options", w)
+	}
+	if want := "cmp: source a: dynamicFilters: boom"; !strings.Contains(logs, want) {
+		t.Errorf("log = %q, want %q", logs, want)
 	}
 }
 
