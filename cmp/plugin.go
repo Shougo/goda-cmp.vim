@@ -442,15 +442,39 @@ func logHide(u UI, err error) {
 
 // gather gathers the candidates of the sources of a complete and shows them.
 func (e *engine) gather(ctx context.Context, h sdk.Host, c *Context, cfg Config, al aliases, ui UI, raw map[string]any) error {
-	hideUI := func(u UI) {
-		logHide(u, u.Hide(ctx, h))
-		e.setVisible(false)
-	}
+	g := &showing{e: e, ctx: ctx, h: h, c: c, cfg: cfg, al: al, ui: ui}
 	if b, _ := raw["hide"].(bool); b {
-		hideUI(ui)
+		g.hide(ui)
 	}
+	g.srcs, g.previews = e.listSources(cfg, al)
+	if err := e.run(ctx, h, c, cfg, al, func() { g.hide(ui) }, g.show); err != nil {
+		return err
+	}
+	return g.keepManual()
+}
 
-	// What done, resolve and preview need of the sources of a list.
+// showing is the showing of the lists of a gather: each list the sources
+// give, as they give them.
+type showing struct {
+	e   *engine
+	ctx context.Context
+	h   sdk.Host
+	c   *Context
+	cfg Config
+	al  aliases
+	// ui: the UI configured (dynamicUi may choose another for a list).
+	ui UI
+	// srcs and previews: what done, resolve and preview need of the
+	// sources of a list.
+	srcs     map[string]Source
+	previews map[string]bool
+	// shown: the number of items of the list shown last.
+	shown int
+}
+
+// listSources is the sources of cfg that can be made, and whether each
+// previews.
+func (e *engine) listSources(cfg Config, al aliases) (map[string]Source, map[string]bool) {
 	srcs := map[string]Source{}
 	previews := map[string]bool{}
 	for _, name := range cfg.Sources {
@@ -459,76 +483,107 @@ func (e *engine) gather(ctx context.Context, h sdk.Host, c *Context, cfg Config,
 			previews[name] = deref(cfg.sourceOption(name).Preview, true)
 		}
 	}
+	return srcs, previews
+}
 
-	shownItems := 0
-	err := e.run(ctx, h, c, cfg, al, func() { hideUI(ui) }, func(items []Item, start int, final bool, pending []string) error {
-		u := ui
-		if len(items) > 0 && cfg.DynamicUI != nil {
-			name, err := sdk.Guard(ctx, func() (string, error) {
-				return cfg.DynamicUI(ctx, h, DynamicUIArgs{Context: c, Items: items})
-			})
-			if ctx.Err() != nil {
-				return nil // superseded: not the configured UI instead
-			}
-			if err != nil {
-				log.Printf("cmp: dynamicUi: %v", err)
-			} else if name != "" {
-				if u, err = e.uiFor(cfg, al, name); err != nil {
-					return err
-				}
-			}
-		}
-		// The UI shown is changed only by the latest request: a newer one
-		// cancels ctx under e.mu before it shows anything, so a superseded
-		// request cannot record its UI after the newer one did (the UI the
-		// newer one shows would then never be hidden).
-		e.mu.Lock()
-		if ctx.Err() != nil {
-			e.mu.Unlock()
-			return nil
-		}
-		prev := e.shownUI
-		if len(items) == 0 {
-			e.shownUI = nil
-		} else {
-			e.shownUI = u
-		}
-		e.mu.Unlock()
-		if len(items) == 0 {
-			shownItems = 0
-			e.setLast(nil)
-			e.notifyItems(ctx, h, c, 0, nil, nil)
-			hideUI(u)
-			if prev != nil && prev.Name() != u.Name() {
-				logHide(prev, prev.Hide(ctx, h))
-			}
-			return nil
-		}
-		shownItems = len(items)
-		if prev != nil && prev.Name() != u.Name() {
-			logHide(prev, prev.Hide(ctx, h))
-		}
-		items = e.remember(c, cfg.timeout(), u, items, srcs, previews)
-		e.setLast(&lastList{c: c, col: start + 1, items: items, cfg: cfg, al: al})
-		e.notifyItems(ctx, h, c, start+1, items, cfg.Sources)
-		if err := u.Show(ctx, h, ShowRequest{Context: c, Col: start + 1, Items: items, Final: final, Pending: pending}); err != nil {
-			log.Printf("cmp: ui %s: %v", u.Name(), err)
-			return err
-		}
-		e.setVisible(true)
-		return nil
-	})
-	if err != nil {
+func (g *showing) hide(u UI) {
+	logHide(u, u.Hide(g.ctx, g.h))
+	g.e.setVisible(false)
+}
+
+// show shows a list of the items (none: hides the UI).
+func (g *showing) show(items []Item, start int, final bool, pending []string) error {
+	u, ok, err := g.uiFor(items)
+	if !ok || err != nil {
 		return err
 	}
-	// Under e.mu, as the newer complete cancels ctx and reads e.manual
-	// (continueManual): a superseded one must not change it after that.
+	prev, ok := g.swapShown(u, len(items) > 0)
+	if !ok {
+		return nil
+	}
+	g.shown = len(items)
+	if len(items) == 0 {
+		g.e.setLast(nil)
+		g.e.notifyItems(g.ctx, g.h, g.c, 0, nil, nil)
+		g.hide(u)
+	}
+	if prev != nil && prev.Name() != u.Name() {
+		logHide(prev, prev.Hide(g.ctx, g.h))
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	items = g.e.remember(g.c, g.cfg.timeout(), u, items, g.srcs, g.previews)
+	g.e.setLast(&lastList{c: g.c, col: start + 1, items: items, cfg: g.cfg, al: g.al})
+	g.e.notifyItems(g.ctx, g.h, g.c, start+1, items, g.cfg.Sources)
+	if err := u.Show(g.ctx, g.h, ShowRequest{Context: g.c, Col: start + 1, Items: items, Final: final, Pending: pending}); err != nil {
+		log.Printf("cmp: ui %s: %v", u.Name(), err)
+		return err
+	}
+	g.e.setVisible(true)
+	return nil
+}
+
+// uiFor is the UI to show items with: the one dynamicUi chooses, or the
+// one configured. ok is false when the request was superseded meanwhile:
+// not the configured UI instead.
+func (g *showing) uiFor(items []Item) (_ UI, ok bool, _ error) {
+	if len(items) == 0 || g.cfg.DynamicUI == nil {
+		return g.ui, true, nil
+	}
+	name, err := sdk.Guard(g.ctx, func() (string, error) {
+		return g.cfg.DynamicUI(g.ctx, g.h, DynamicUIArgs{Context: g.c, Items: items})
+	})
+	if g.ctx.Err() != nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		log.Printf("cmp: dynamicUi: %v", err)
+		return g.ui, true, nil
+	}
+	if name == "" {
+		return g.ui, true, nil
+	}
+	u, err := g.e.uiFor(g.cfg, g.al, name)
+	if err != nil {
+		return nil, false, err
+	}
+	return u, true, nil
+}
+
+// swapShown records u as the UI shown (none without items), and returns
+// the one shown before. The UI shown is changed only by the latest
+// request: a newer one cancels ctx under e.mu before it shows anything, so
+// a superseded request cannot record its UI after the newer one did (the
+// UI the newer one shows would then never be hidden). ok is false for a
+// superseded request.
+func (g *showing) swapShown(u UI, items bool) (prev UI, ok bool) {
+	e := g.e
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if ctx.Err() != nil {
+	if g.ctx.Err() != nil {
+		return nil, false
+	}
+	prev = e.shownUI
+	e.shownUI = nil
+	if items {
+		e.shownUI = u
+	}
+	return prev, true
+}
+
+// keepManual remembers a manual completion that showed items, for the
+// keys typed on (continueManual), and forgets it otherwise. Under e.mu, as
+// the newer complete cancels ctx and reads e.manual: a superseded one must
+// not change it after that.
+func (g *showing) keepManual() error {
+	e, c, cfg := g.e, g.c, g.cfg
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if g.ctx.Err() != nil {
 		return nil // superseded
 	}
-	if c.Manual && shownItems > 0 {
+	if c.Manual && g.shown > 0 {
 		e.manual = &manualState{bufnr: c.Bufnr, mode: c.Mode, input: c.Input, sources: cfg.Sources, ui: cfg.UI}
 	} else if c.Event != "Update" {
 		e.manual = nil
