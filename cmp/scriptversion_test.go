@@ -10,7 +10,7 @@ import (
 )
 
 // What a binary serves says its version.
-var _ = []sdk.ScriptVersioner{(*engine)(nil), brokenPlugin{}}
+var _ sdk.ScriptVersioner = (*engine)(nil)
 
 // The Vim script says the version the binary does (sdk.ScriptVersioner).
 func TestScriptVersion(t *testing.T) {

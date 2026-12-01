@@ -1,9 +1,9 @@
 package cmp
 
 import (
-	"context"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -391,29 +391,7 @@ func (b *Builder) mainPlugin() sdk.Plugin {
 	p, err := b.Plugin()
 	if err != nil {
 		log.Print(err)
-		return brokenPlugin{err: err, methods: newEngine(b).Handlers()}
+		return sdk.Broken(PluginName, ScriptVersion, err, slices.Collect(maps.Keys(newEngine(b).Handlers())))
 	}
 	return p
-}
-
-// brokenPlugin answers status with the configuration error and fails every
-// other method of the engine with it.
-type brokenPlugin struct {
-	err     error
-	methods map[string]sdk.Handler
-}
-
-func (brokenPlugin) Name() string { return PluginName }
-
-// ScriptVersion: a broken configuration says why, not that the binary is to
-// be built again.
-func (brokenPlugin) ScriptVersion() int { return ScriptVersion }
-
-func (p brokenPlugin) Handlers() map[string]sdk.Handler {
-	hs := make(map[string]sdk.Handler, len(p.methods))
-	for name := range p.methods {
-		hs[name] = func(context.Context, sdk.Host, []any) (any, error) { return nil, p.err }
-	}
-	hs["status"] = func(context.Context, sdk.Host, []any) (any, error) { return p.err.Error(), nil }
-	return hs
 }
