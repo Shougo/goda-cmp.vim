@@ -157,114 +157,152 @@ func (b *Builder) resolve(filetype string, rt patches) Config {
 // do not compile and values out of range. filetype is set for the
 // configuration of a filetype.
 func (b *Builder) checkConfig(where string, cfg Config, al aliases, filetype bool) []string {
-	var errs []string
-	add := func(format string, args ...any) {
-		errs = append(errs, where+": "+fmt.Sprintf(format, args...))
+	c := &configCheck{where: where, al: al,
+		srcs: names(b.sources), filters: names(b.filters), uis: names(b.uis)}
+	c.aliases()
+	c.names(cfg)
+	b.checkParams(c, cfg)
+	c.contextFiletype(cfg, filetype)
+	for name, o := range cfg.SourceOptions {
+		c.sourceOption(name, o)
 	}
-	known := func(reg map[string]bool, aliases map[string]string, name string) bool {
-		if reg[name] {
-			return true
+	return c.errs
+}
+
+// configCheck is the check of one configuration (where): the names added,
+// the aliases, and the problems found.
+type configCheck struct {
+	where              string
+	al                 aliases
+	srcs, filters, uis map[string]bool
+	errs               []string
+}
+
+func (c *configCheck) add(format string, args ...any) {
+	c.errs = append(c.errs, c.where+": "+fmt.Sprintf(format, args...))
+}
+
+// known is whether name is in reg, or an alias of one of it.
+func known(reg map[string]bool, aliases map[string]string, name string) bool {
+	if reg[name] {
+		return true
+	}
+	base, ok := aliases[name]
+	return ok && reg[base]
+}
+
+// aliases: the names aliased must have been added.
+func (c *configCheck) aliases() {
+	for alias, base := range c.al.Source {
+		if !c.srcs[base] {
+			c.add("alias %q: unknown source %q", alias, base)
 		}
-		base, ok := aliases[name]
-		return ok && reg[base]
 	}
-	srcs, filters, uis := names(b.sources), names(b.filters), names(b.uis)
-	for alias, base := range al.Source {
-		if !srcs[base] {
-			add("alias %q: unknown source %q", alias, base)
+	for alias, base := range c.al.Filter {
+		if !c.filters[base] {
+			c.add("alias %q: unknown filter %q", alias, base)
 		}
 	}
-	for alias, base := range al.Filter {
-		if !filters[base] {
-			add("alias %q: unknown filter %q", alias, base)
+	for alias, base := range c.al.UI {
+		if !c.uis[base] {
+			c.add("alias %q: unknown ui %q", alias, base)
 		}
 	}
-	for alias, base := range al.UI {
-		if !uis[base] {
-			add("alias %q: unknown ui %q", alias, base)
-		}
-	}
-	if cfg.UI != "" && !known(uis, al.UI, cfg.UI) {
-		add("unknown ui %q", cfg.UI)
+}
+
+// names: the ui, the sources and the post filters of cfg.
+func (c *configCheck) names(cfg Config) {
+	if cfg.UI != "" && !known(c.uis, c.al.UI, cfg.UI) {
+		c.add("unknown ui %q", cfg.UI)
 	}
 	for _, s := range cfg.Sources {
-		if !known(srcs, al.Source, s) {
-			add("unknown source %q", s)
+		if !known(c.srcs, c.al.Source, s) {
+			c.add("unknown source %q", s)
 		}
 	}
 	for typ, list := range cfg.CmdlineSources {
 		for _, s := range list {
-			if !known(srcs, al.Source, s) {
-				add("unknown source %q in cmdlineSources[%q]", s, typ)
+			if !known(c.srcs, c.al.Source, s) {
+				c.add("unknown source %q in cmdlineSources[%q]", s, typ)
 			}
 		}
 	}
 	for _, f := range cfg.PostFilters {
-		if !known(filters, al.Filter, f) {
-			add("unknown filter %q in postFilters", f)
+		if !known(c.filters, c.al.Filter, f) {
+			c.add("unknown filter %q in postFilters", f)
 		}
 	}
-	// Parameters: the extension must take them (made on a throwaway set).
+}
+
+// checkParams: the extensions must take their parameters (made on a
+// throwaway set).
+func (b *Builder) checkParams(c *configCheck, cfg Config) {
 	var tmp instances
 	for name, p := range cfg.SourceParams {
-		if _, _, err := lookup(&tmp, "source", b.sources, al.Source, name, p); err != nil {
-			add("sourceParams: %v", err)
+		if _, _, err := lookup(&tmp, "source", b.sources, c.al.Source, name, p); err != nil {
+			c.add("sourceParams: %v", err)
 		}
 	}
 	for name, p := range cfg.FilterParams {
-		if _, _, err := lookup(&tmp, "filter", b.filters, al.Filter, name, p); err != nil {
-			add("filterParams: %v", err)
+		if _, _, err := lookup(&tmp, "filter", b.filters, c.al.Filter, name, p); err != nil {
+			c.add("filterParams: %v", err)
 		}
 	}
 	for name, p := range cfg.UIParams {
-		if _, _, err := lookup(&tmp, "ui", b.uis, al.UI, name, p); err != nil {
-			add("uiParams: %v", err)
+		if _, _, err := lookup(&tmp, "ui", b.uis, c.al.UI, name, p); err != nil {
+			c.add("uiParams: %v", err)
 		}
 	}
+}
+
+// contextFiletype: one of its values, and not for a filetype.
+func (c *configCheck) contextFiletype(cfg Config, filetype bool) {
 	switch cfg.ContextFiletype {
 	case "", "none", "context_filetype", "treesitter":
 	default:
-		add("contextFiletype must be \"none\", \"context_filetype\" or \"treesitter\", not %q", cfg.ContextFiletype)
+		c.add("contextFiletype must be \"none\", \"context_filetype\" or \"treesitter\", not %q", cfg.ContextFiletype)
 	}
 	if filetype && cfg.ContextFiletype != "" {
-		add("contextFiletype decides the filetype, so it cannot be set for one: set it globally or for a buffer")
+		c.add("contextFiletype decides the filetype, so it cannot be set for one: set it globally or for a buffer")
 	}
-	for name, o := range cfg.SourceOptions {
-		if name != "_" && !known(srcs, al.Source, name) {
-			add("sourceOptions for unknown source %q", name)
-		}
-		for _, list := range [][]string{o.Matchers, o.Sorters, o.Converters} {
-			for _, f := range list {
-				if !known(filters, al.Filter, f) {
-					add("source %q uses unknown filter %q", name, f)
-				}
+}
+
+// sourceOption: the source and the filters of the options of a source,
+// their patterns, and the values of dup and matcherKey.
+func (c *configCheck) sourceOption(name string, o SourceOption) {
+	if name != "_" && !known(c.srcs, c.al.Source, name) {
+		c.add("sourceOptions for unknown source %q", name)
+	}
+	for _, list := range [][]string{o.Matchers, o.Sorters, o.Converters} {
+		for _, f := range list {
+			if !known(c.filters, c.al.Filter, f) {
+				c.add("source %q uses unknown filter %q", name, f)
 			}
-		}
-		for _, kp := range [][2]string{{"keywordPattern", o.KeywordPattern}, {"forceCompletionPattern", o.ForceCompletionPattern}, {"volatilePattern", o.VolatilePattern}} {
-			if kp[1] == "" {
-				continue
-			}
-			if _, err := keywordRegexp(kp[1]); err != nil {
-				add("source %q: %s: %v", name, kp[0], err)
-			}
-		}
-		if o.ReplaceSourceInputPattern != "" {
-			if _, err := regexp.Compile(o.ReplaceSourceInputPattern); err != nil {
-				add("source %q: replaceSourceInputPattern: %v", name, err)
-			}
-		}
-		switch o.Dup {
-		case "", "ignore", "keep", "force":
-		default:
-			add("source %q: dup must be \"ignore\", \"keep\" or \"force\", not %q", name, o.Dup)
-		}
-		switch o.MatcherKey {
-		case "", "word", "abbr", "menu", "kind", "info":
-		default:
-			add("source %q: matcherKey must be \"abbr\", \"menu\", \"kind\" or \"info\", not %q", name, o.MatcherKey)
 		}
 	}
-	return errs
+	for _, kp := range [][2]string{{"keywordPattern", o.KeywordPattern}, {"forceCompletionPattern", o.ForceCompletionPattern}, {"volatilePattern", o.VolatilePattern}} {
+		if kp[1] == "" {
+			continue
+		}
+		if _, err := keywordRegexp(kp[1]); err != nil {
+			c.add("source %q: %s: %v", name, kp[0], err)
+		}
+	}
+	if o.ReplaceSourceInputPattern != "" {
+		if _, err := regexp.Compile(o.ReplaceSourceInputPattern); err != nil {
+			c.add("source %q: replaceSourceInputPattern: %v", name, err)
+		}
+	}
+	switch o.Dup {
+	case "", "ignore", "keep", "force":
+	default:
+		c.add("source %q: dup must be \"ignore\", \"keep\" or \"force\", not %q", name, o.Dup)
+	}
+	switch o.MatcherKey {
+	case "", "word", "abbr", "menu", "kind", "info":
+	default:
+		c.add("source %q: matcherKey must be \"abbr\", \"menu\", \"kind\" or \"info\", not %q", name, o.MatcherKey)
+	}
 }
 
 func names[T any](m map[string]T) map[string]bool {

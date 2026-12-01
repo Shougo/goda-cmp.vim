@@ -219,84 +219,19 @@ func (e *engine) Handlers() map[string]sdk.Handler {
 var requestKeys = []string{"patches", "options", "hide", "backspace", "update"}
 
 func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var raw map[string]any
-	if err := sdk.DecodeArgs(params, &raw); err != nil {
-		return nil, fmt.Errorf("cmp.complete needs a context dictionary: %w", err)
-	}
-	var c Context
-	plain := make(map[string]any, len(raw))
-	for k, v := range raw {
-		if !slices.Contains(requestKeys, k) {
-			plain[k] = v
-		}
-	}
-	if err := sdk.Decode(plain, &c); err != nil {
-		return nil, err
-	}
-	rt, err := decodePatches(raw["patches"])
+	raw, c, rt, err := decodeComplete(params)
 	if err != nil {
 		return nil, err
 	}
-	if o, ok := raw["options"]; ok && o != nil {
-		if rt.Manual, err = decodeConfig(o); err != nil {
-			return nil, fmt.Errorf("options: %w", err)
-		}
-	}
 	if u, ok := raw["update"].(map[string]any); ok {
-		name, _ := u["name"].(string)
-		var items []Item
-		if err := sdk.Decode(u["items"], &items); err != nil {
-			return nil, fmt.Errorf("update: %w", err)
-		}
-		for i := range items {
-			items[i].Ref = ""
-		}
-		if !e.updateItems(name, items) {
-			return nil, nil // nothing to update: no completion either
+		if updated, err := e.update(u); err != nil || !updated {
+			return nil, err // nothing to update: no completion either
 		}
 	}
 	al := e.b.aliases
-	cfg := e.b.resolve(c.Filetype, rt)
-	if cfg.DynamicConfig != nil {
-		patch, err := sdk.Guard(ctx, func() (Config, error) {
-			return cfg.DynamicConfig(ctx, h, DynamicConfigArgs{Context: &c})
-		})
-		if err != nil {
-			log.Printf("cmp: dynamicConfig: %v", err)
-		} else {
-			cfg = merge(cfg, patch)
-		}
-	}
-
-	// The command line has its own sources.
-	if c.Mode == "c" {
-		cfg.Sources = cfg.CmdlineSources[c.CmdType]
-	}
-	if cfg.DynamicSources != nil {
-		names, err := sdk.Guard(ctx, func() ([]string, error) {
-			return cfg.DynamicSources(ctx, h, DynamicSourcesArgs{Context: &c, Sources: cfg.Sources})
-		})
-		if err != nil {
-			log.Printf("cmp: dynamicSources: %v", err)
-		} else if names != nil {
-			cfg.Sources = names
-		}
-	}
-	// Typing on in a list of goda_cmp#complete() narrows it as a manual
-	// completion with the same sources and UI.
-	if !c.Manual && c.Event != "Update" {
-		if m := e.continueManual(&c, cfg); m != nil {
-			cfg.Sources, cfg.UI = m.sources, m.ui
-			c.Manual = true
-		}
-	}
-	if !c.Manual && c.Event != "Update" {
-		if !deref(cfg.AutoComplete, true) {
-			return nil, nil
-		}
-		if c.Event != "" && !slices.Contains(cfg.AutoCompleteEvents, c.Event) {
-			return nil, nil
-		}
+	cfg := e.requestConfig(ctx, h, &c, rt)
+	if !c.Manual && c.Event != "Update" && !autoCompletes(&c, cfg) {
+		return nil, nil
 	}
 
 	ui, err := e.uiFor(cfg, al, cfg.UI)
@@ -307,17 +242,8 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 	// typing: the UI says so (Skipper), as in ddc.vim. That holds for a
 	// backspace too: the item inserted may be one character shorter.
 	backspace, _ := raw["backspace"].(bool)
-	if !c.Manual || backspace {
-		if sk, ok := ui.(Skipper); ok {
-			sctx, cancel := context.WithTimeout(ctx, cfg.timeout())
-			skip, err := sdk.Guard(sctx, func() (bool, error) { return sk.SkipCompletion(sctx, h, &c) })
-			cancel()
-			if err != nil {
-				log.Printf("cmp: ui %s: skipCompletion: %v", ui.Name(), err)
-			} else if skip {
-				return nil, nil
-			}
-		}
+	if (!c.Manual || backspace) && skips(ctx, h, ui, &c, cfg) {
+		return nil, nil
 	}
 	// A backspace closes the popup instead of completing again
 	// (BackspaceCompletion is off).
@@ -333,38 +259,17 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 			cancel()
 		}
 	}()
-	e.mu.Lock()
-	if c.Seq < e.latest {
-		e.mu.Unlock()
+	if !e.begin(c.Seq, cancel) {
 		return nil, nil
 	}
-	e.latest = c.Seq
-	if e.cancel != nil {
-		e.cancel()
-	}
-	e.cancel = cancel
-	// The item selected is of the list before.
-	e.cancelSelect()
-	e.mu.Unlock()
 
 	// Nothing to complete (a command-line type without sources, input()
 	// for instance): nothing to show either, whatever the UI.
 	if len(cfg.Sources) == 0 {
 		return nil, nil
 	}
-	// The UI must be able to show candidates in the mode (ModesUI). No
-	// mode is insert mode (an older Vim side).
-	mode := c.Mode
-	if mode == "" {
-		mode = "i"
-	}
-	if !slices.Contains(uiModes(ui), mode) {
-		return nil, fmt.Errorf("ui %q cannot show candidates %s", cfg.UI, modeName(mode))
-	}
-	for _, s := range cfg.Sources {
-		if _, _, err := e.source(cfg, al, s); err != nil {
-			return nil, err
-		}
+	if err := e.checkSources(cfg, al, ui, c.Mode); err != nil {
+		return nil, err
 	}
 
 	// The sources are waited for after the notification is handled:
@@ -379,6 +284,152 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 		}
 	})
 	return nil, nil
+}
+
+// decodeComplete decodes the context dictionary of a complete: the
+// dictionary, its Context (the keys not of requestKeys), and its patches
+// and options.
+func decodeComplete(params []any) (map[string]any, Context, patches, error) {
+	var raw map[string]any
+	var c Context
+	if err := sdk.DecodeArgs(params, &raw); err != nil {
+		return nil, c, patches{}, fmt.Errorf("cmp.complete needs a context dictionary: %w", err)
+	}
+	plain := make(map[string]any, len(raw))
+	for k, v := range raw {
+		if !slices.Contains(requestKeys, k) {
+			plain[k] = v
+		}
+	}
+	if err := sdk.Decode(plain, &c); err != nil {
+		return nil, c, patches{}, err
+	}
+	rt, err := decodePatches(raw["patches"])
+	if err != nil {
+		return nil, c, patches{}, err
+	}
+	if o, ok := raw["options"]; ok && o != nil {
+		if rt.Manual, err = decodeConfig(o); err != nil {
+			return nil, c, patches{}, fmt.Errorf("options: %w", err)
+		}
+	}
+	return raw, c, rt, nil
+}
+
+// update replaces the items of the source of {"name", "items"} in the
+// list shown (goda_cmp#update_items()): false when it is not there.
+func (e *engine) update(u map[string]any) (bool, error) {
+	name, _ := u["name"].(string)
+	var items []Item
+	if err := sdk.Decode(u["items"], &items); err != nil {
+		return false, fmt.Errorf("update: %w", err)
+	}
+	for i := range items {
+		items[i].Ref = ""
+	}
+	return e.updateItems(name, items), nil
+}
+
+// requestConfig is the configuration of the request c: that of its
+// filetype and patches, dynamicConfig, the sources of the command line,
+// dynamicSources, and a manual completion going on (c.Manual set then).
+func (e *engine) requestConfig(ctx context.Context, h sdk.Host, c *Context, rt patches) Config {
+	cfg := e.b.resolve(c.Filetype, rt)
+	if cfg.DynamicConfig != nil {
+		patch, err := sdk.Guard(ctx, func() (Config, error) {
+			return cfg.DynamicConfig(ctx, h, DynamicConfigArgs{Context: c})
+		})
+		if err != nil {
+			log.Printf("cmp: dynamicConfig: %v", err)
+		} else {
+			cfg = merge(cfg, patch)
+		}
+	}
+
+	// The command line has its own sources.
+	if c.Mode == "c" {
+		cfg.Sources = cfg.CmdlineSources[c.CmdType]
+	}
+	if cfg.DynamicSources != nil {
+		names, err := sdk.Guard(ctx, func() ([]string, error) {
+			return cfg.DynamicSources(ctx, h, DynamicSourcesArgs{Context: c, Sources: cfg.Sources})
+		})
+		if err != nil {
+			log.Printf("cmp: dynamicSources: %v", err)
+		} else if names != nil {
+			cfg.Sources = names
+		}
+	}
+	// Typing on in a list of goda_cmp#complete() narrows it as a manual
+	// completion with the same sources and UI.
+	if !c.Manual && c.Event != "Update" {
+		if m := e.continueManual(c, cfg); m != nil {
+			cfg.Sources, cfg.UI = m.sources, m.ui
+			c.Manual = true
+		}
+	}
+	return cfg
+}
+
+// autoCompletes is whether an automatic completion is on for the event
+// of c (autoComplete, autoCompleteEvents).
+func autoCompletes(c *Context, cfg Config) bool {
+	if !deref(cfg.AutoComplete, true) {
+		return false
+	}
+	return c.Event == "" || slices.Contains(cfg.AutoCompleteEvents, c.Event)
+}
+
+// skips is whether the UI says the change is its own (Skipper).
+func skips(ctx context.Context, h sdk.Host, ui UI, c *Context, cfg Config) bool {
+	sk, ok := ui.(Skipper)
+	if !ok {
+		return false
+	}
+	sctx, cancel := context.WithTimeout(ctx, cfg.timeout())
+	defer cancel()
+	skip, err := sdk.Guard(sctx, func() (bool, error) { return sk.SkipCompletion(sctx, h, c) })
+	if err != nil {
+		log.Printf("cmp: ui %s: skipCompletion: %v", ui.Name(), err)
+		return false
+	}
+	return skip
+}
+
+// begin makes the request seq the latest, with cancel to cancel it (and
+// the one before cancelled): false when a newer one came already.
+func (e *engine) begin(seq int64, cancel context.CancelFunc) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if seq < e.latest {
+		return false
+	}
+	e.latest = seq
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.cancel = cancel
+	// The item selected is of the list before.
+	e.cancelSelect()
+	return true
+}
+
+// checkSources is an error when the UI cannot show candidates in the mode
+// (ModesUI; no mode is insert mode, an older Vim side), or a source of cfg
+// cannot be made.
+func (e *engine) checkSources(cfg Config, al aliases, ui UI, mode string) error {
+	if mode == "" {
+		mode = "i"
+	}
+	if !slices.Contains(uiModes(ui), mode) {
+		return fmt.Errorf("ui %q cannot show candidates %s", cfg.UI, modeName(mode))
+	}
+	for _, s := range cfg.Sources {
+		if _, _, err := e.source(cfg, al, s); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // logHide logs the error of hiding u, but not when its context was canceled:
