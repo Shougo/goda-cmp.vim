@@ -63,62 +63,26 @@ func (e *engine) run(ctx context.Context, h sdk.Host, c *Context, cfg Config, al
 		slots: make([]slot, len(cfg.Sources)),
 		kick:  make(chan struct{}, 1),
 	}
-	partial := false
-	for i, name := range cfg.Sources {
-		r.slots[i].name = name
-		src, key, err := e.source(cfg, al, name)
-		if err != nil {
-			log.Printf("cmp: %v", err)
-			continue
-		}
-		r.srcs[name], r.keys[name] = src, key
-		if _, ok := src.(StreamSource); ok {
-			partial = true
-		}
+	// kick: nil (never ready) without a StreamSource, which alone kicks.
+	kick := r.kick
+	if !r.makeSources() {
+		kick = nil
 	}
-
-	var wg sync.WaitGroup
-	for i := range cfg.Sources {
-		wg.Go(func() {
-			r.gatherOne(ctx, i)
-		})
-	}
-	allDone := make(chan struct{})
-	go func() { wg.Wait(); close(allDone) }()
-
+	allDone := r.start(ctx)
 	interval := time.Duration(deref(cfg.PartialInterval, 50)) * time.Millisecond
 	for {
-		if partial {
-			select {
-			case <-r.kick:
-			case <-allDone:
-			case <-ctx.Done():
-				return nil
-			}
-		} else {
-			select {
-			case <-allDone:
-			case <-ctx.Done():
-				return nil
-			}
-		}
-		final := false
 		select {
+		case <-kick:
 		case <-allDone:
-			final = true
-		default:
+		case <-ctx.Done():
+			return nil
 		}
+		final := closed(allDone)
 		if ctx.Err() != nil {
 			return nil // superseded
 		}
-		items, start, pending := r.merge()
-		if len(items) > 0 || final {
-			if len(items) > 0 {
-				r.shown.Store(true)
-			}
-			if err := show(items, start, final, pending); err != nil {
-				return err
-			}
+		if err := r.showMerged(show, final); err != nil {
+			return err
 		}
 		if final {
 			return nil
@@ -130,6 +94,61 @@ func (e *engine) run(ctx context.Context, h sdk.Host, c *Context, cfg Config, al
 			return nil
 		}
 	}
+}
+
+// makeSources makes the sources of the slots (an error is logged, and the
+// source left out): whether one of them is a StreamSource.
+func (r *runner) makeSources() (stream bool) {
+	for i, name := range r.cfg.Sources {
+		r.slots[i].name = name
+		src, key, err := r.e.source(r.cfg, r.al, name)
+		if err != nil {
+			log.Printf("cmp: %v", err)
+			continue
+		}
+		r.srcs[name], r.keys[name] = src, key
+		if _, ok := src.(StreamSource); ok {
+			stream = true
+		}
+	}
+	return stream
+}
+
+// start gathers each source in its own goroutine: the channel is closed
+// when all are done.
+func (r *runner) start(ctx context.Context) <-chan struct{} {
+	var wg sync.WaitGroup
+	for i := range r.cfg.Sources {
+		wg.Go(func() {
+			r.gatherOne(ctx, i)
+		})
+	}
+	allDone := make(chan struct{})
+	go func() { wg.Wait(); close(allDone) }()
+	return allDone
+}
+
+// closed is whether ch is closed (it is never sent to).
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// showMerged shows what the sources have, merged: when there is something,
+// or for the final list (empty: to hide).
+func (r *runner) showMerged(show showFunc, final bool) error {
+	items, start, pending := r.merge()
+	if len(items) == 0 && !final {
+		return nil
+	}
+	if len(items) > 0 {
+		r.shown.Store(true)
+	}
+	return show(items, start, final, pending)
 }
 
 // hideStale closes the popup of an earlier request when a source is slow
@@ -310,19 +329,10 @@ func (r *runner) gatherOne(ctx context.Context, i int) {
 		return
 	}
 	g.position(ctx)
-
-	e, c := r.e, r.c
-	g.cacheKey = r.keys[name] + "\x00" + name
-	g.prev = e.cached(g.cacheKey, c, g.kw, deref(opt.CacheTimeout, 0))
-	valid := g.positioned && g.lengthOK(c.Input[g.kw:])
-	retry := g.prev != nil && g.prev.incomplete && valid
-	if !valid && !retry {
-		if deref(opt.CacheTimeout, 0) <= 0 && g.prev != nil {
-			e.uncache(g.cacheKey)
-		}
+	gather, ok := g.checkCache()
+	if !ok {
 		return
 	}
-	gather := g.prev == nil || retry || c.Manual || (g.volatile() && c.Event != "Update")
 
 	var cancel context.CancelFunc
 	g.sctx, cancel = context.WithTimeout(ctx, g.timeout)
@@ -334,15 +344,38 @@ func (r *runner) gatherOne(ctx context.Context, i int) {
 		}
 		return
 	}
+	g.gatherNew(ctx)
+}
 
-	if err := e.ensureInit(g.sctx, r.h, r.keys[name], src, g.timeout); err != nil {
+// checkCache looks for what the source gathered before (prev), and
+// decides whether to gather again. ok is false when there is nothing to
+// gather nor to reuse: the input is not a keyword of the source, and
+// nothing incomplete is to be retried.
+func (g *gathering) checkCache() (gather, ok bool) {
+	e, c, opt := g.r.e, g.r.c, g.opt
+	g.cacheKey = g.r.keys[g.name] + "\x00" + g.name
+	g.prev = e.cached(g.cacheKey, c, g.kw, deref(opt.CacheTimeout, 0))
+	valid := g.positioned && g.lengthOK(c.Input[g.kw:])
+	retry := g.prev != nil && g.prev.incomplete && valid
+	if !valid && !retry {
+		if deref(opt.CacheTimeout, 0) <= 0 && g.prev != nil {
+			e.uncache(g.cacheKey)
+		}
+		return false, false
+	}
+	return g.prev == nil || retry || c.Manual || (g.volatile() && c.Event != "Update"), true
+}
+
+// gatherNew initializes the source if needed and gathers from it.
+func (g *gathering) gatherNew(ctx context.Context) {
+	if err := g.r.e.ensureInit(g.sctx, g.r.h, g.r.keys[g.name], g.src, g.timeout); err != nil {
 		if ctx.Err() == nil {
-			log.Printf("cmp: source %s: init: %v", name, err)
+			log.Printf("cmp: source %s: init: %v", g.name, err)
 		}
 		return
 	}
 	g.replaceInput()
-	if ss, ok := src.(StreamSource); ok {
+	if ss, ok := g.src.(StreamSource); ok {
 		g.gatherStream(ctx, ss)
 	} else {
 		g.gather(ctx)
@@ -598,6 +631,27 @@ func (g *gathering) gather(ctx context.Context) {
 // lengths, the matchers (on matcherKey), the sorters, maxItems and the
 // converters. raw is not modified.
 func (r *runner) filterItems(ctx context.Context, name string, opt SourceOption, complete string, raw []Item, timeout time.Duration) ([]Item, error) {
+	items := sourceItems(name, opt, raw)
+	fs := r.filters(ctx, name, opt, complete, items)
+	ignoreCase := deref(opt.IgnoreCase, false)
+	items, err := r.match(ctx, complete, items, fs.Matchers, opt.MatcherKey, ignoreCase, timeout)
+	if err != nil {
+		return nil, err
+	}
+	// The cap applies after sorting, so the best candidates survive.
+	if items, err = r.chain(ctx, complete, items, fs.Sorters, ignoreCase, timeout); err != nil {
+		return nil, err
+	}
+	if m := deref(opt.MaxItems, 0); m > 0 && len(items) > m {
+		items = items[:m]
+	}
+	return r.chain(ctx, complete, items, fs.Converters, ignoreCase, timeout)
+}
+
+// sourceItems is the items of raw of the keyword lengths of the source,
+// with its name and its mark (when they have no menu). raw is not
+// modified.
+func sourceItems(name string, opt SourceOption, raw []Item) []Item {
 	minKw, maxKw := deref(opt.MinKeywordLength, 0), deref(opt.MaxKeywordLength, 0)
 	items := make([]Item, 0, len(raw))
 	for _, it := range raw {
@@ -613,59 +667,59 @@ func (r *runner) filterItems(ctx context.Context, name string, opt SourceOption,
 		}
 		items = append(items, it)
 	}
+	return items
+}
 
+// filters is the filters of the source: those of its options, or those
+// dynamicFilters gives (each kind it gives).
+func (r *runner) filters(ctx context.Context, name string, opt SourceOption, complete string, items []Item) Filters {
 	fs := Filters{Matchers: opt.Matchers, Sorters: opt.Sorters, Converters: opt.Converters}
-	if opt.DynamicFilters != nil {
-		d, err := sdk.Guard(ctx, func() (Filters, error) {
-			return opt.DynamicFilters(ctx, r.h, DynamicFiltersArgs{Context: r.c, Source: name, Complete: complete, Items: slices.Clone(items)})
-		})
-		if err != nil {
-			log.Printf("cmp: source %s: dynamicFilters: %v", name, err)
-		} else {
-			if d.Matchers != nil {
-				fs.Matchers = d.Matchers
-			}
-			if d.Sorters != nil {
-				fs.Sorters = d.Sorters
-			}
-			if d.Converters != nil {
-				fs.Converters = d.Converters
-			}
-		}
+	if opt.DynamicFilters == nil {
+		return fs
 	}
-	ignoreCase := deref(opt.IgnoreCase, false)
+	d, err := sdk.Guard(ctx, func() (Filters, error) {
+		return opt.DynamicFilters(ctx, r.h, DynamicFiltersArgs{Context: r.c, Source: name, Complete: complete, Items: slices.Clone(items)})
+	})
+	if err != nil {
+		log.Printf("cmp: source %s: dynamicFilters: %v", name, err)
+		return fs
+	}
+	if d.Matchers != nil {
+		fs.Matchers = d.Matchers
+	}
+	if d.Sorters != nil {
+		fs.Sorters = d.Sorters
+	}
+	if d.Converters != nil {
+		fs.Converters = d.Converters
+	}
+	return fs
+}
 
-	// matcherKey: the matchers see the attribute as FilterText; each item
-	// remembers its own through Ref, which the engine sets only later.
-	var saved []string
-	if opt.MatcherKey != "" {
-		saved = make([]string, len(items))
-		for k := range items {
-			saved[k] = items[k].FilterText
-			items[k].FilterText = attribute(items[k], opt.MatcherKey)
-			items[k].Ref = strconv.Itoa(k)
-		}
+// match runs the matchers. With a matcherKey, they see the attribute as
+// FilterText; each item remembers its own through Ref, which the engine
+// sets only later.
+func (r *runner) match(ctx context.Context, complete string, items []Item, matchers []string, key string, ignoreCase bool, timeout time.Duration) ([]Item, error) {
+	if key == "" {
+		return r.chain(ctx, complete, items, matchers, ignoreCase, timeout)
 	}
-	items, err := r.chain(ctx, complete, items, fs.Matchers, ignoreCase, timeout)
+	saved := make([]string, len(items))
+	for k := range items {
+		saved[k] = items[k].FilterText
+		items[k].FilterText = attribute(items[k], key)
+		items[k].Ref = strconv.Itoa(k)
+	}
+	items, err := r.chain(ctx, complete, items, matchers, ignoreCase, timeout)
 	if err != nil {
 		return nil, err
 	}
-	if saved != nil {
-		for k := range items {
-			if n, err := strconv.Atoi(items[k].Ref); err == nil && n < len(saved) {
-				items[k].FilterText = saved[n]
-			}
-			items[k].Ref = ""
+	for k := range items {
+		if n, err := strconv.Atoi(items[k].Ref); err == nil && n < len(saved) {
+			items[k].FilterText = saved[n]
 		}
+		items[k].Ref = ""
 	}
-	// The cap applies after sorting, so the best candidates survive.
-	if items, err = r.chain(ctx, complete, items, fs.Sorters, ignoreCase, timeout); err != nil {
-		return nil, err
-	}
-	if m := deref(opt.MaxItems, 0); m > 0 && len(items) > m {
-		items = items[:m]
-	}
-	return r.chain(ctx, complete, items, fs.Converters, ignoreCase, timeout)
+	return items, nil
 }
 
 // attribute is the value of a complete-item attribute (matcherKey).
