@@ -87,12 +87,12 @@ func complete(t *testing.T, b *cmp.Builder, h sdk.Host, c map[string]any) {
 func shown(t *testing.T, h *cmptest.Host) (col int, words []string) {
 	t.Helper()
 	calls := h.Calls()
-	for i := len(calls) - 1; i >= 0; i-- {
-		if calls[i].Fn == "goda_cmp_testui#insert#hide" {
+	for _, call := range slices.Backward(calls) {
+		if call.Fn == "goda_cmp_testui#insert#hide" {
 			return 0, nil
 		}
-		if calls[i].Fn == "goda_cmp_testui#insert#show" {
-			m := calls[i].Args[0].(map[string]any)
+		if call.Fn == "goda_cmp_testui#insert#show" {
+			m := call.Args[0].(map[string]any)
 			for _, it := range m["items"].([]cmp.Item) {
 				words = append(words, it.Word)
 			}

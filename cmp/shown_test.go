@@ -66,11 +66,7 @@ func TestSupersededShowsNothing(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		complete(2)
-	}()
+	wg.Go(func() { complete(2) })
 	<-entered
 	complete(3)
 	close(release)

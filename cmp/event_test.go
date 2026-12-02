@@ -3,6 +3,7 @@ package cmp_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +33,7 @@ func (s *eventSource) OnEvent(_ context.Context, _ sdk.Host, ev cmp.Event) error
 func (s *eventSource) events() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.got...)
+	return slices.Clone(s.got)
 }
 
 func waitEvents(t *testing.T, s *eventSource, n int) []string {

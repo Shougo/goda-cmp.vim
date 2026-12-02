@@ -340,7 +340,7 @@ func hasCmdlineSources(cfg Config) bool {
 
 // Validate reports every problem of the configuration made in Go.
 func (b *Builder) Validate() error {
-	errs := append([]string{}, b.errs...)
+	errs := slices.Clone(b.errs)
 	errs = append(errs, b.checkEvents()...)
 	errs = append(errs, b.checkConfig("global", b.global, b.aliases, false)...)
 	if b.global.UI == "" {

@@ -914,13 +914,12 @@ func (e *engine) Close(ctx context.Context) error {
 		}
 	}
 	made := e.inst.all()
-	for i := len(made) - 1; i >= 0; i-- {
-		if s, ok := made[i].(Source); ok {
+	for _, m := range slices.Backward(made) {
+		if s, ok := m.(Source); ok {
 			closeOne("source "+s.Name(), s)
 		}
 	}
-	for i := len(e.b.sourceOrder) - 1; i >= 0; i-- {
-		name := e.b.sourceOrder[i]
+	for _, name := range slices.Backward(e.b.sourceOrder) {
 		closeOne("source "+name, e.b.sources[name])
 	}
 	if len(errs) > 0 {
