@@ -229,6 +229,9 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 		}
 	}
 	al := e.b.aliases
+	// asked is a request of goda_cmp#complete() itself: requestConfig
+	// makes c.Manual also typing on in its list (continueManual).
+	asked := c.Manual
 	cfg := e.requestConfig(ctx, h, &c, rt)
 	if !c.Manual && c.Event != "Update" && !autoCompletes(&c, cfg) {
 		return nil, nil
@@ -240,9 +243,10 @@ func (e *engine) complete(ctx context.Context, h sdk.Host, params []any) (any, e
 	}
 	// A change the UI made itself (selecting an item inserts it) is not
 	// typing: the UI says so (Skipper), as in ddc.vim. That holds for a
-	// backspace too: the item inserted may be one character shorter.
+	// backspace too: the item inserted may be one character shorter, and
+	// in the list of a manual completion, which the item goes on.
 	backspace, _ := raw["backspace"].(bool)
-	if (!c.Manual || backspace) && skips(ctx, h, ui, &c, cfg) {
+	if (!asked || backspace) && skips(ctx, h, ui, &c, cfg) {
 		return nil, nil
 	}
 	// A backspace closes the popup instead of completing again

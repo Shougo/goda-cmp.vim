@@ -905,3 +905,54 @@ type failingResolver struct{ fakeSource }
 func (failingResolver) Resolve(context.Context, sdk.Host, cmp.DoneArgs) (cmp.Item, error) {
 	return cmp.Item{}, errors.New("boom")
 }
+
+// Selecting an item of a manual completion inserts it: the change goes on
+// with the input of the manual completion (it continues it), and is still
+// the UI's own, not typing (the list stayed open and its selection did).
+func TestSkipCompletionInManual(t *testing.T) {
+	b := newBuilder()
+	b.AddSource(fakeSource{name: "a", items: []string{"xyz", "xyw"}})
+	b.PatchGlobal(cmp.Config{Sources: []string{"a"}, UI: "every"})
+	p, err := b.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := uiHost()
+	h.Funcs["goda_cmp_testui#every#show"] = func(...any) (any, error) { return nil, nil }
+	own := true
+	h.Funcs["goda_cmp_testui#every#skip"] = func(...any) (any, error) { return own, nil }
+	count := func(fn string) int {
+		n := 0
+		for _, c := range h.Calls() {
+			if c.Fn == fn {
+				n++
+			}
+		}
+		return n
+	}
+
+	c := ctxMap(1, "x", "")
+	c["manual"], c["event"] = true, "Manual"
+	call(t, p, h, c)
+	if n := count("goda_cmp_testui#every#show"); n != 1 {
+		t.Fatalf("manual: shown %d times", n)
+	}
+	// The UI inserted "xyz" (selecting it): not shown again.
+	c = ctxMap(2, "xyz", "")
+	c["event"] = "TextChangedI"
+	call(t, p, h, c)
+	if n := count("goda_cmp_testui#every#show"); n != 1 {
+		t.Errorf("shown again (%d) for the item the UI inserted", n-1)
+	}
+	// Typing on: the manual completion narrows.
+	own = false
+	c = ctxMap(3, "xyzz", "")
+	c["event"] = "TextChangedI"
+	call(t, p, h, c)
+	if n := count("goda_cmp_testui#every#show"); n != 2 {
+		t.Errorf("typing on: shown %d times, want 2", n)
+	}
+	if n := count("goda_cmp_testui#every#skip"); n != 2 {
+		t.Errorf("skip asked %d times, want 2", n)
+	}
+}
