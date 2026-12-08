@@ -233,7 +233,7 @@ qa!
 			t.Fatal(err)
 		}
 		cmd := exec.Command(ed.Bin, ed.Headless(script)...)
-		cmd.Env = append(os.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo, "GODA_CMP_BIN="+bin, "GODA_OUT="+out)
+		cmd.Env = append(e2e.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo, "GODA_CMP_BIN="+bin, "GODA_OUT="+out)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("vim: %v\n%s", err, b)
 		}
@@ -291,7 +291,7 @@ qa!
 			t.Fatal(err)
 		}
 		cmd := exec.Command(ed.Bin, ed.Headless(script)...)
-		cmd.Env = append(os.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo, "GODA_CMP_BIN="+bin, "GODA_OUT="+out,
+		cmd.Env = append(e2e.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo, "GODA_CMP_BIN="+bin, "GODA_OUT="+out,
 			"GODA_EVENT_FILE="+filepath.Join(dir, "events.txt"))
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("vim: %v\n%s", err, b)
@@ -346,7 +346,7 @@ qa!
 			t.Fatal(err)
 		}
 		cmd := exec.Command(ed.Bin, ed.Headless(script)...)
-		cmd.Env = append(os.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo,
+		cmd.Env = append(e2e.Environ(), "GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo,
 			"GODA_CMP_BIN="+wrong, "GODA_BYSTANDER="+bystander, "GODA_OUT="+out)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("vim: %v\n%s", err, b)

@@ -222,7 +222,7 @@ func Drive(t testing.TB, ed Editor, o Options) []Dump {
 	logFile := filepath.Join(dir, "log.txt")
 	cmd := exec.Command("python3", "-I", filepath.Join(dir, "drive.py"), ed.Bin, filepath.Join(dir, "vimrc.vim"), o.File, o.Steps)
 	cmd.Dir = o.Dir
-	cmd.Env = append(append(os.Environ(),
+	cmd.Env = append(append(Environ(),
 		"GODA_RTP="+godaRoot, "GODA_CMP_RTP="+repo, "GODA_TESTUI_RTP="+filepath.Join(dir, "testui"),
 		"GODA_EXTRA_RTP="+strings.Join(o.RTP, ","), "GODA_VIMRC="+o.Vimrc,
 		"GODA_CMP_BIN="+o.Bin, "GODA_OUT="+out, "GODA_LOG="+logFile), o.Env...)
@@ -266,5 +266,25 @@ func (e Editor) Has(expr string) bool {
 	if f.Close() != nil || err != nil {
 		return false
 	}
-	return exec.Command(e.Bin, e.Headless(f.Name())...).Run() == nil
+	cmd := exec.Command(e.Bin, e.Headless(f.Name())...)
+	cmd.Env = Environ()
+	return cmd.Run() == nil
+}
+
+// Environ is that of the test without the variables of a Vim or a Neovim
+// it may run in (a terminal of it, goda-term-ui-shell.vim): their runtime
+// ($VIMRUNTIME of Neovim for Vim, say) would be that of the editor of the
+// test, without its syntax and highlights. The tests that start an editor
+// themselves start it with it.
+func Environ() []string {
+	var env []string
+	for _, e := range os.Environ() {
+		name, _, _ := strings.Cut(e, "=")
+		switch name {
+		case "VIM", "VIMRUNTIME", "MYVIMRC", "VIMINIT", "NVIM", "NVIM_LISTEN_ADDRESS":
+			continue
+		}
+		env = append(env, e)
+	}
+	return env
 }
