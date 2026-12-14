@@ -10,7 +10,7 @@ require (
 	github.com/Shougo/goda-cmp.vim v0.10.5
 )
 
-require github.com/Shougo/goda.vim v0.18.0
+require github.com/Shougo/goda.vim v0.20.0
 
 // This goda-cmp.vim.
 replace github.com/Shougo/goda-cmp.vim => ../

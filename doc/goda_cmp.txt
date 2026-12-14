@@ -38,7 +38,8 @@ editor type-checks and completes the configuration.
 INSTALL                                                     *goda-cmp-install*
 
 Requirements: Go 1.26 or later; Vim 9.1 or later (|+job| |+channel|
-|+timers|) or Neovim 0.11 or later; goda.vim; pum.vim if you want the pum popup.
+|+timers|) or Neovim 0.11 or later; goda.vim 0.20.0 or later; pum.vim if you
+want the pum popup.
 
 1. Install goda.vim, goda-cmp.vim and the UIs you use (goda-cmp-ui-native.vim,
    goda-cmp-ui-pum.vim, goda-cmp-ui-inline.vim: |goda-cmp-bundled|) with your
@@ -65,7 +66,7 @@ Requirements: Go 1.26 or later; Vim 9.1 or later (|+job| |+channel|
 <
 4. Build and start: >vim
 
-	call goda_cmp#build()
+	call goda#rebuild('cmp')
 	call goda_cmp#enable()
 <
 The binary is not put in the configuration directory: it depends on your
@@ -76,13 +77,15 @@ update goda.vim, goda-cmp.vim or an extension: >
 
 	go get -u github.com/Shougo/goda-cmp.vim github.com/Shougo/goda.vim
 <
-and |goda_cmp#build()| (which runs `go mod tidy` first).  With
+and |goda#rebuild()| ("cmp"; it runs `go mod tidy` first).  With
 |g:goda#workspace| (goda-pm.vim sets it), the build uses goda.vim, goda-cmp.vim
 and the extensions installed, and `go get -u` is not needed.  To build whenever you save the configuration: >vim
 
-	autocmd BufWritePost ~/.vim/goda-cmp/*.go call goda_cmp#build()
+	autocmd BufWritePost ~/.vim/goda-cmp/*.go call goda#rebuild('cmp')
 <
-With goda-pm.vim, to build after every update of the plugins:
+With goda-pm.vim, the installer (goda-pm-ext 0.2.1 or later) builds it after
+an update of the plugins if goda-cmp is loaded; else it is built when
+completion starts next.  No hook_post_update is needed:
 >toml
 	[[plugins]]
 	repo = 'Shougo/goda.vim'
@@ -91,13 +94,11 @@ With goda-pm.vim, to build after every update of the plugins:
 	repo = 'Shougo/goda-cmp.vim'
 	depends = 'goda.vim'
 	lazy = true
-	hook_post_update = 'call goda_cmp#build()'
 
 	[[plugins]]
 	repo = 'Shougo/goda-cmp-ui-native.vim'
 	depends = 'goda-cmp.vim'
 	lazy = true
-	hook_post_update = 'call goda_cmp#build()'
 
 	# The UI pum uses pum.vim.
 	[[plugins]]
@@ -108,7 +109,6 @@ With goda-pm.vim, to build after every update of the plugins:
 	repo = 'Shougo/goda-cmp-ui-pum.vim'
 	depends = 'goda-cmp.vim'
 	lazy = true
-	hook_post_update = 'call goda_cmp#build()'
 <
 
 ==============================================================================
@@ -116,6 +116,8 @@ FUNCTIONS                                                 *goda-cmp-functions*
 
                                                             *goda_cmp#build()*
 goda_cmp#build()
+		Deprecated: |goda#rebuild()| ("cmp"; goda.vim 0.20.0 or later)
+		does this.
 		Run `go mod tidy` and `go build` in |g:goda_cmp#config_dir|
 		(|goda#build()|).
 		When completion is running it is stopped first and started
@@ -138,7 +140,7 @@ goda_cmp#enable()
 		hint is shown instead.  When the start fails (a
 		configuration with errors, an unknown filter, say), the
 		errors are shown once, the binary is stopped, and nothing is
-		completed until |goda_cmp#build()|.
+		completed until |goda#rebuild()| ("cmp").
 
                                                           *goda_cmp#disable()*
 goda_cmp#disable()
@@ -986,7 +988,7 @@ A: The language version is the "go" line of the module's go.mod, not the
 Q: The handshake or "protocol" error when starting.
 A: The binary was built with a different version of the goda.vim module than
    the goda.vim plugin.  Run `go get -u github.com/Shougo/goda.vim` in the
-   configuration directory and |goda_cmp#build()|.
+   configuration directory and |goda#rebuild()| ("cmp").
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:

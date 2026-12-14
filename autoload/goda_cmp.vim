@@ -33,9 +33,6 @@ let s:filetype_patch = {}
 " ---------------------------------------------------------------------------
 " Setup
 
-" (s:start() asks "status" itself: a binary from before cmp.status has none.)
-let s:goda = goda#configured#new('cmp', extend(#{status: v:false}, s:version))
-
 " Build the user's config (a Go module in g:goda_cmp#config_dir) with
 " goda#build(): with the plugins installed (g:goda#workspace). Needs Go.
 "
@@ -48,8 +45,8 @@ let s:goda = goda#configured#new('cmp', extend(#{status: v:false}, s:version))
 " If completion is running it is stopped first and started again afterwards
 " with the new binary, so this is also what to run after the configuration or
 " an extension changed (see the README for an autocmd). When the build fails,
-" the previous binary keeps running.
-function! goda_cmp#build() abort
+" the previous binary keeps running. goda#rebuild('cmp') calls it.
+function! s:rebuild() abort
   let was_enabled = exists('s:enabled')
   call goda_cmp#disable()
   try
@@ -59,6 +56,15 @@ function! goda_cmp#build() abort
       call goda_cmp#enable()
     endif
   endtry
+endfunction
+
+" (s:start() asks "status" itself: a binary from before cmp.status has none.)
+let s:goda = goda#configured#new('cmp',
+      \ extend(#{status: v:false, rebuild: function('s:rebuild')}, s:version))
+
+" Deprecated: goda#rebuild('cmp') (goda.vim 0.20.0 or later) builds it.
+function! goda_cmp#build() abort
+  call goda#rebuild('cmp')
 endfunction
 
 " Begin completing. The binary is not started here, in the way of Vim's
@@ -72,7 +78,7 @@ function! goda_cmp#enable() abort
   if !executable(s:goda.binary())
     " Not an error: this is what the first start looks like.
     echohl WarningMsg
-    echomsg 'goda-cmp: ' . s:goda.binary() . ' does not exist yet; build it with: call goda_cmp#build()'
+    echomsg 'goda-cmp: ' . s:goda.binary() . ' does not exist yet; build it with: call goda#rebuild(''cmp'')'
     echohl None
     return
   endif
@@ -116,7 +122,7 @@ function! s:start() abort
   if type(status) == v:t_string && status !=# ''
     call goda#stop('cmp')
     throw 'goda-cmp: fix the configuration in ' . s:goda.config_dir()
-          \ . ' and run goda_cmp#build(): ' . status
+          \ . ' and run goda#rebuild(''cmp''): ' . status
   endif
   if exists('s:enabled')
     let s:registered = {}
@@ -126,8 +132,12 @@ function! s:start() abort
   endif
 endfunction
 
+" Registered now, so that goda#rebuild('cmp') builds it before
+" goda_cmp#enable() too (the first build).
+call s:goda.register(function('s:start'))
+
 " Is the binary running, started now if it is not? A start that fails is
-" told once: completion does nothing until goda_cmp#build() or
+" told once: completion does nothing until goda#rebuild('cmp') or
 " goda_cmp#enable() (after goda_cmp#disable()).
 function! s:boot() abort
   if !exists('s:enabled') || exists('s:boot_failed')

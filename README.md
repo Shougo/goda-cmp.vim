@@ -11,9 +11,10 @@ in a minor version and said in its release; see `:help goda-cmp-compatibility`.
 ## Try it
 
 You need Go 1.26 or newer, and Vim 9.1 or newer (with `+job +channel +timers`)
-or Neovim 0.11 or newer. Install `Shougo/goda.vim`, `Shougo/goda-cmp.vim` and
-the UIs `Shougo/goda-cmp-ui-native.vim` and `Shougo/goda-cmp-ui-pum.vim` (the
-UIs are plugins of their own, as in ddc.vim; the template below has both, and
+or Neovim 0.11 or newer. Install `Shougo/goda.vim` (0.20.0 or newer),
+`Shougo/goda-cmp.vim` and the UIs `Shougo/goda-cmp-ui-native.vim` and
+`Shougo/goda-cmp-ui-pum.vim` (the UIs are plugins of their own, as in ddc.vim;
+the template below has both, and
 `Shougo/pum.vim` is needed for the pum popup) with your plugin manager, then
 create your configuration, a Go module of your own, outside this repository
 (keep it in your dotfiles; `e2e/config`, which the tests build, is only a
@@ -36,7 +37,7 @@ autocmd VimEnter * call goda_cmp#enable()
 Then build and start:
 
 ```vim
-:call goda_cmp#build()
+:call goda#rebuild('cmp')
 :call goda_cmp#enable()
 ```
 
@@ -55,7 +56,9 @@ script, is in [e2e/ddc](e2e/ddc) (the tests build it).
 
 With [goda-pm.vim](https://github.com/Shougo/goda-pm.vim), the build uses
 the plugins installed (`g:goda#workspace` of goda.vim): after an update,
-build again, with no `go get -u`. To build after every update:
+it is built again, with no `go get -u`: by the installer of goda-pm-ext
+(0.2.1 or later) at once if goda-cmp is loaded, or when completion starts
+next (its sources are newer). No `hook_post_update` is needed:
 
 ```toml
 [[plugins]]
@@ -65,13 +68,11 @@ repo = 'Shougo/goda.vim'
 repo = 'Shougo/goda-cmp.vim'
 depends = 'goda.vim'
 lazy = true
-hook_post_update = 'call goda_cmp#build()'
 
 [[plugins]]
 repo = 'Shougo/goda-cmp-ui-native.vim'
 depends = 'goda-cmp.vim'
 lazy = true
-hook_post_update = 'call goda_cmp#build()'
 
 # The UI pum uses pum.vim.
 [[plugins]]
@@ -82,7 +83,6 @@ lazy = true
 repo = 'Shougo/goda-cmp-ui-pum.vim'
 depends = 'goda-cmp.vim'
 lazy = true
-hook_post_update = 'call goda_cmp#build()'
 ```
 
 ## How it fits together
