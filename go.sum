@@ -1,2 +1,4 @@
 github.com/Shougo/goda.vim v0.20.0 h1:vGnKPh6qoKB93Zrbwpq37q9OXPfvASIEpEro2lU8OiA=
 github.com/Shougo/goda.vim v0.20.0/go.mod h1:ohGPksso9XrqpdVRLS3TzoUtz2x3yMT8x+x+MnMpbM8=
+go.ymotongpoo.com/pbt v0.8.3 h1:QILJ4qDS8tw2II6MsJn03SD4ESraL4S0lGrnpcsqszw=
+go.ymotongpoo.com/pbt v0.8.3/go.mod h1:8KtxnDSoR8jBmKVtkWMNyqmf3+kjxE7E0A7yBeZD4Y0=
