@@ -761,7 +761,9 @@ func (r *runner) chain(ctx context.Context, complete string, items []Item, names
 	return items, nil
 }
 
-// prevResult is what a source gathered, kept for the next keystrokes.
+// prevResult is what a source gathered, kept for the next keystrokes. It is
+// not changed once it is in engine.prev: a gathering reads the one cached gave
+// it without a lock.
 type prevResult struct {
 	bufnr, lnum int
 	mode        string // Mode and CmdType
@@ -816,8 +818,9 @@ func (e *engine) updateItems(name string, items []Item) bool {
 	found := false
 	for k, p := range e.prev {
 		if k == name || (len(k) > len(name) && k[len(k)-len(name)-1:] == "\x00"+name) {
-			p.items = slices.Clone(items)
-			p.incomplete = false
+			np := *p
+			np.items, np.incomplete = slices.Clone(items), false
+			e.prev[k] = &np
 			found = true
 		}
 	}
