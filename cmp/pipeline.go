@@ -211,6 +211,9 @@ func (r *runner) dedupe(items []Item) []Item {
 	dups := map[string]string{}
 	out := make([]Item, 0, len(items))
 	seen := map[string]bool{}
+	// forced: by word, where the last "force" item is in out. Those of the
+	// word before it are dropped at the end, all at once.
+	forced := map[string]int{}
 	for _, it := range items {
 		if it.Word == "" {
 			continue
@@ -223,7 +226,7 @@ func (r *runner) dedupe(items []Item) []Item {
 		if seen[it.Word] {
 			switch dup {
 			case "force":
-				out = slices.DeleteFunc(out, func(o Item) bool { return o.Word == it.Word })
+				forced[it.Word] = len(out)
 			case "keep":
 			default: // "ignore"
 				continue
@@ -235,7 +238,16 @@ func (r *runner) dedupe(items []Item) []Item {
 		seen[it.Word] = true
 		out = append(out, it)
 	}
-	return out
+	if len(forced) == 0 {
+		return out
+	}
+	kept := out[:0]
+	for i, it := range out {
+		if i >= forced[it.Word] {
+			kept = append(kept, it)
+		}
+	}
+	return kept
 }
 
 func (r *runner) store(i int, start int, items []Item, done bool) {
