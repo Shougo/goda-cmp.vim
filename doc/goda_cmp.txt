@@ -595,7 +595,8 @@ for the ones of this repository) reports back through these receivers:
 					({reason} "cancel": dismissed)
 {item} is the complete-item the UI was given; its user_data is the
 reference that leads back to the source.  The engine itself tells the core's
-script what it shows (goda_cmp#_items()), for |goda-cmp-map-functions|.
+script that a list is shown (goda_cmp#_items()), for |goda-cmp-map-functions|;
+the ones that need the items of the list ask the engine for them.
 
 Buffer events~
 An EventHandler names the autocmd events it wants and for which filetypes

@@ -38,9 +38,13 @@ function! goda_cmp#map#complete_common_string() abort
   if empty(r)
     return ''
   endif
+  let items = goda_cmp#_shown_items(r)
+  if empty(items)
+    return ''
+  endif
   let complete_str = goda_cmp#_input()[r.col - 1 :]
-  let common = r.items[0].word
-  for item in r.items[1:]
+  let common = items[0].word
+  for item in items[1:]
     while stridx(tolower(item.word), tolower(common)) != 0
       let common = strcharpart(common, 0, strchars(common) - 1)
     endwhile
@@ -57,7 +61,7 @@ function! goda_cmp#map#insert_item(index) abort
   if empty(r)
     return ''
   endif
-  let item = get(r.items, a:index, {})
+  let item = get(goda_cmp#_shown_items(r), a:index, {})
   if get(item, 'word', '') ==# ''
     return ''
   endif

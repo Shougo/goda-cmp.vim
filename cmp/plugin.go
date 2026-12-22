@@ -150,7 +150,7 @@ func (e *engine) Name() string { return PluginName }
 // function of the Vim script whose arguments or results changed, or a
 // function removed. A new method needs no bump: an older binary says
 // "unknown method".
-const ScriptVersion = 2
+const ScriptVersion = 3
 
 func (e *engine) ScriptVersion() int { return ScriptVersion }
 
@@ -176,6 +176,10 @@ func (e *engine) Handlers() map[string]sdk.Handler {
 		// show(ui, filetype, patches): show the last list again with the
 		// UI ui (goda_cmp#map#complete()).
 		"show": e.showLast,
+		// items(ref) -> the items of the list that the item of this
+		// user_data is in, for the goda_cmp#map#*() functions that need
+		// them: goda_cmp#_items() is told of a list without its items.
+		"items": e.itemsHandler,
 		// done(ref): the user accepted the item the UI showed with this
 		// user_data; calls the source's OnCompleteDone. Meant as a
 		// notification.
@@ -508,7 +512,7 @@ func (g *showing) show(items []Item, start int, final bool, pending []string) er
 	g.shown = len(items)
 	if len(items) == 0 {
 		g.e.setLast(nil)
-		g.e.notifyItems(g.ctx, g.h, g.c, 0, nil, nil)
+		g.e.notifyItems(g.ctx, g.h, g.c, 0, "", nil)
 		g.hide(u)
 	}
 	if prev != nil && prev.Name() != u.Name() {
@@ -519,7 +523,7 @@ func (g *showing) show(items []Item, start int, final bool, pending []string) er
 	}
 	items = g.e.remember(g.c, g.cfg.timeout(), u, items, g.srcs, g.previews)
 	g.e.setLast(&lastList{c: g.c, col: start + 1, items: items, cfg: g.cfg, al: g.al})
-	g.e.notifyItems(g.ctx, g.h, g.c, start+1, items, g.cfg.Sources)
+	g.e.notifyItems(g.ctx, g.h, g.c, start+1, items[0].Ref, g.cfg.Sources)
 	if err := u.Show(g.ctx, g.h, ShowRequest{Context: g.c, Col: start + 1, Items: items, Final: final, Pending: pending}); err != nil {
 		log.Printf("cmp: ui %s: %v", u.Name(), err)
 		return err
@@ -635,18 +639,16 @@ func (e *engine) setLast(l *lastList) {
 }
 
 // notifyItems tells the core Vim script what is shown, for the
-// goda_cmp#map#*() functions (its own script: no extension is called).
-func (e *engine) notifyItems(ctx context.Context, h sdk.Host, c *Context, col int, items []Item, sources []string) {
-	// The items as they are: the host converts them (sdk.Generic on
-	// Neovim, JSON on Vim), once for all of them. (Empty lists, not null.)
-	if items == nil {
-		items = []Item{}
-	}
-	if sources == nil {
+// goda_cmp#map#*() functions (its own script: no extension is called). ref
+// is the reference of the first item, "" when nothing is shown. The items
+// themselves are not sent: the UI gets them already, at every key, and the
+// few functions that need them ask for them ("items").
+func (e *engine) notifyItems(ctx context.Context, h sdk.Host, c *Context, col int, ref string, sources []string) {
+	if sources == nil { // an empty list, not null
 		sources = []string{}
 	}
 	if err := h.Notify(ctx, "goda_cmp#_items", map[string]any{
-		"seq": c.Seq, "col": col, "items": items, "sources": sources,
+		"seq": c.Seq, "col": col, "ref": ref, "sources": sources,
 	}); err != nil && ctx.Err() == nil {
 		log.Printf("cmp: goda_cmp#_items: %v", err)
 	}
@@ -691,6 +693,17 @@ func (e *engine) lookup(params []any) (Item, *shown, error) {
 		return Item{}, nil, fmt.Errorf("reference %q is no longer known", ref)
 	}
 	return sh.items[idx], sh, nil
+}
+
+func (e *engine) itemsHandler(_ context.Context, _ sdk.Host, params []any) (any, error) {
+	_, sh, err := e.lookup(params)
+	if err != nil {
+		return nil, err
+	}
+	// A copy: resolving changes an item of the list.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(sh.items), nil
 }
 
 // sourceOf is the source of an item of a shown list.

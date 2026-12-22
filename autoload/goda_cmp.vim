@@ -13,7 +13,7 @@
 " binary would go wrong without saying so: a request or a function of this
 " script whose arguments or results changed, or a function removed. A new
 " method needs no bump: an older binary says "unknown method".
-let s:version = #{version: 2, module: 'github.com/Shougo/goda-cmp.vim'}
+let s:version = #{version: 3, module: 'github.com/Shougo/goda-cmp.vim'}
 
 let s:seq = 0
 let s:timer = -1
@@ -744,12 +744,26 @@ function! goda_cmp#_items(r) abort
   let s:items = a:r.seq == s:seq ? a:r : {}
 endfunction
 
-" {items, col, sources} of the list shown, or {} when there is none.
+" {col, sources, ref} of the list shown, or {} when there is none. ref is the
+" user_data of its first item.
 function! goda_cmp#_shown() abort
-  if empty(s:items) || s:items.seq != s:seq || empty(s:items.items)
+  if empty(s:items) || s:items.seq != s:seq || s:items.ref ==# ''
     return {}
   endif
   return s:items
+endfunction
+
+" The items of {shown} (goda_cmp#_shown()), asked for once: the engine does
+" not send them at every key. [] when it does not know the list any longer.
+function! goda_cmp#_shown_items(shown) abort
+  if !has_key(a:shown, 'items')
+    try
+      let a:shown.items = goda#request('cmp', 'items', a:shown.ref)
+    catch
+      return []
+    endtry
+  endif
+  return a:shown.items
 endfunction
 
 " The text before the cursor, for goda_cmp#map#*() and the Vim script of
