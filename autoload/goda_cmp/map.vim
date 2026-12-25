@@ -68,12 +68,15 @@ function! goda_cmp#map#insert_item(index) abort
   let complete_str = goda_cmp#_input()[r.col - 1 :]
   let s:done_item = item
   call goda_cmp#hide('CompleteDone')
-  " The text inserted is not typing.
-  call goda_cmp#skip_next_complete()
   if stridx(item.word, complete_str) == 0
     let chars = item.word[len(complete_str):]
   else
     let chars = s:replace(complete_str, item.word)
+  endif
+  " The text inserted is not typing (none is when it is typed already: the
+  " next key would be skipped).
+  if chars !=# ''
+    call goda_cmp#skip_next_complete()
   endif
   " The source hears about it after the text is in.
   return chars .. "\<Cmd>call goda_cmp#map#_inserted()\<CR>"

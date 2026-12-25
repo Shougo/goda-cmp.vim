@@ -387,18 +387,21 @@ func TestRealFunctions(t *testing.T) {
 		// 2. Ctrl-X 2: the common prefix, "alpha".
 		// 3. Ctrl-X 1: the first item.
 		// 4. Ctrl-X 3 on line 2 and in the lua block: the configuration.
+		// 5. The item typed already (nothing to insert), then a key.
 		steps := `[
 		  ["2GA", 0.3], ["alp", 1.5], ["\u001d", 0.3], ["\u00183", 0.3],
 		  ["\u00182", 1.5], ["\u001d", 0.3],
 		  ["\u00181", 1.0], ["\u001d", 0.3],
 		  ["\u001b", 0.3],
 		  ["2GA\u00183", 0.5], ["\u001b", 0.3],
-		  ["4GA\u00183", 0.5], ["\u001b", 0.3]
+		  ["4GA\u00183", 0.5], ["\u001b", 0.3],
+		  ["2GA alp", 1.5], ["\u00182", 1.0], ["\u00184", 0.5], ["b", 1.5], ["\u001d", 0.3],
+		  ["\u001b", 0.3]
 		]`
 		ds := e2e.Drive(t, ed, e2e.Options{Bin: bin, File: file, Steps: steps, Vimrc: vimrc,
 			Env: []string{"GODA_DUMP_UI=test"}})
-		if len(ds) < 6 {
-			t.Fatalf("got %d records, want 6", len(ds))
+		if len(ds) < 7 {
+			t.Fatalf("got %d records, want 7", len(ds))
 		}
 		n := 0
 		for _, w := range ds[0].Words {
@@ -427,6 +430,9 @@ func TestRealFunctions(t *testing.T) {
 		}
 		if ds[5].Current == nil || ds[5].Current.Mark != want {
 			t.Errorf("in the lua block: %+v, want mark %q", ds[5], want)
+		}
+		if !ds[6].Visible || !slices.Contains(ds[6].Words, "alphabet_long_word") {
+			t.Errorf("a key after an item that inserts nothing: %+v", ds[6])
 		}
 	})
 }

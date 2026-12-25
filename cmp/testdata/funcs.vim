@@ -9,6 +9,9 @@ function! DumpCurrent() abort
         \ 'visible': goda_cmp#visible()}})], $GODA_OUT, 'a')
   return ''
 endfunction
+" The item typed already.
+inoremap <expr> <C-x>4 goda_cmp#map#insert_item(index(map(copy(
+      \ goda_cmp#_shown_items(goda_cmp#_shown())), 'v:val.word'), 'alpha'))
 inoremap <C-x>3 <Cmd>call DumpCurrent()<CR>
 " words2 (an alias of the configuration, testdata/funcscfg): words with
 " params of its own, its duplicates kept.
