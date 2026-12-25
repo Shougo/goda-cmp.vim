@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 )
 
@@ -33,7 +34,7 @@ type Configurable interface {
 
 // PatchParams returns base with the fields named in p (by their JSON names)
 // set from p. A name base does not have, or a value of the wrong type, is an
-// error.
+// error. base is not changed: what its fields point to is copied.
 func PatchParams[T any](base T, p Params) (T, error) {
 	out := base
 	if len(p) == 0 {
@@ -43,6 +44,7 @@ func PatchParams[T any](base T, p Params) (T, error) {
 	if err != nil {
 		return base, err
 	}
+	unshare(reflect.ValueOf(&out).Elem())
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil && err != io.EOF {
