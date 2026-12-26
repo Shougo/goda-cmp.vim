@@ -43,11 +43,11 @@ jobs:
           path: pum.vim
       # The end-to-end tests run in every editor they find.
       - name: Install Vim
-        uses: rhysd/action-setup-vim@v1.6.1
+        uses: rhysd/action-setup-vim@v1.6.2
         with:
           version: stable
       - name: Install Neovim
-        uses: rhysd/action-setup-vim@v1.6.1
+        uses: rhysd/action-setup-vim@v1.6.2
         with:
           neovim: true
           version: stable
