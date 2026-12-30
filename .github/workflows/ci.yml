@@ -70,12 +70,14 @@ jobs:
       - run: go version && vim --version | head -n 3 && nvim --version | head -n 1 && gopls version
       - run: gofmt -l . | tee /dev/stderr | (! read)
       - run: go vet ./...
-      - run: go test -race ./...
+      # -count=1: go test does not see that the scripts the editors read (Vim
+      # script, Lua) change, and gives the result in the cache of setup-go.
+      - run: go test -race -count=1 ./...
       # The end-to-end tests of the extensions: a module of their own (they
       # need the UIs and goda-cmp-ext). It replaces the root one: when a
       # dependency of the root is updated (dependabot updates each module
       # alone), its go.mod is behind until it is tidied. Let go update it.
-      - run: go vet ./... && go test -race ./...
+      - run: go vet ./... && go test -race -count=1 ./...
         working-directory: goda-cmp.vim/e2e
         env:
           GODA_CMP_PUM: ${{ github.workspace }}/pum.vim
